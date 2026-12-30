@@ -373,6 +373,53 @@ test('enroll requires a valid enrollment code and issues a per-device secret', a
   }
 });
 
+test('device removal authenticates the requester and updates Duo preauth', async () => {
+  const { app, store, dir } = makeApp();
+  const subscription = { endpoint: 'https://push.example/device', keys: { p256dh: 'a', auth: 'b' } };
+  const current = store.addDevice('alice', 'Current', 'webpush', subscription);
+  const old = store.addDevice('alice', 'Old', 'webpush', subscription);
+  const other = store.addDevice('bob', 'Other user', 'webpush', subscription);
+  const server = app.listen(0);
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  const base = `http://127.0.0.1:${address.port}`;
+  const remove = (target: string, device: string, secret: string) => fetch(`${base}/api/devices/${target}/delete`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ device, secret }),
+  });
+  try {
+    assert.equal((await remove(old.record.device, current.record.device, 'wrong')).status, 403);
+    assert.ok(store.findDevice(old.record.device));
+    assert.equal((await remove(other.record.device, current.record.device, current.secret)).status, 403);
+    assert.ok(store.findDevice(other.record.device));
+    assert.equal((await remove(old.record.device, current.record.device, current.secret)).status, 200);
+    assert.equal(store.findDevice(old.record.device), undefined);
+    assert.equal(store.getSubscription(old.record.device), undefined);
+    assert.ok(store.verifyDeviceSecret(current.record.device, current.secret));
+    assert.equal((await remove(old.record.device, current.record.device, current.secret)).status, 404);
+
+    const params = { username: 'alice' };
+    const preauth = await fetch(`${base}/auth/v2/preauth`, {
+      method: 'POST',
+      headers: duoHeaders('POST', '/auth/v2/preauth', params, 'nonce-after-removal'),
+      body: new URLSearchParams(params).toString(),
+    });
+    const body = await preauth.json();
+    assert.deepEqual(body.response.devices.map((d: { device: string }) => d.device), [current.record.device]);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const reloaded = new Store(join(dir, 'store.json'));
+    assert.equal(reloaded.findDevice(old.record.device), undefined);
+    assert.equal(reloaded.getSubscription(old.record.device), undefined);
+    assert.ok(reloaded.findDevice(current.record.device));
+    assert.ok(reloaded.findDevice(other.record.device));
+  } finally {
+    server.closeAllConnections();
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('decide rejects a valid secret from the wrong device', async () => {
   const { app, store, dir } = makeApp();
   const a = store.addDevice('alice', 'A', 'webpush', { endpoint: 'https://p/a', keys: { p256dh: 'a', auth: 'b' } });

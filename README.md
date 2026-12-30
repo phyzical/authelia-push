@@ -96,10 +96,14 @@ sequenceDiagram
   replayed within that window; use TLS and restrict network access. The
   legacy nonce-based format additionally rejects reused nonces.
 - **Per-device secrets**: each enrolled device gets its own random secret at
-  enrollment (shown once, stored only as a SHA-256 hash). Approve/deny,
-  device listing, and revocation all require that device's secret, and a
-  device may only decide transactions pushed to *it*. A leaked secret
-  compromises one device and can be revoked.
+  enrollment (shown once, stored only as a SHA-256 hash). Approve/deny requires
+  the target device's secret, and a device may only decide transactions pushed
+  to *it*. Device listing and revocation require an enrolled device's secret.
+  An enrolled device may
+  list and revoke other devices belonging to the same username, but cannot
+  manage another user's devices. A leaked secret can approve logins sent to
+  that device and revoke that user's devices; revoke the compromised device
+  from another enrolled device.
 - **Enrollment codes**: enrollment is not open to the internet. An operator
   (or a script) mints a short-lived, single-use, username-bound code via
   `POST /api/enroll-code` with the shared `ENROLL_TOKEN`; the user redeems

@@ -112,20 +112,26 @@ async function loadDevices() {
   }
 }
 
-async function deleteDevice(device) {
+async function deleteDevice(targetDevice) {
+  const device = localStorage.getItem('duoshim-device');
   const secret = localStorage.getItem('duoshim-secret');
-  const res = await fetch(`/api/devices/${encodeURIComponent(device)}/delete`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ secret }),
-  });
-  const data = await res.json();
-  if (!res.ok) {
-    // A revoked/invalid secret means this device lost access; clear local state.
-    localStorage.removeItem('duoshim-device');
-    localStorage.removeItem('duoshim-secret');
+  const status = $('device-status');
+  status.textContent = '';
+  try {
+    if (!device || !secret) throw new Error('Enroll a device first to manage devices.');
+    const res = await fetch(`/api/devices/${encodeURIComponent(targetDevice)}/delete`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      redirect: 'error',
+      body: JSON.stringify({ device, secret }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to remove device.');
+    if (!data.deleted) throw new Error('The device was not removed. Refresh the device list and retry.');
+    await loadDevices();
+  } catch (err) {
+    status.textContent = String(err.message || err);
   }
-  loadDevices();
 }
 window.deleteDevice = deleteDevice;
 

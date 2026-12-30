@@ -136,16 +136,28 @@ export function portalRouter(opts: PortalOptions): Router {
     });
   });
 
-  // Revoke a device. Requires that device's own secret.
+  // An enrolled device may revoke devices belonging to the same username.
   router.post('/api/devices/:device/delete', (req: Request, res: Response) => {
-    const { secret } = req.body ?? {};
+    const { device, secret } = req.body ?? {};
     const deviceId = req.params.device;
     if (!secret) {
       res.status(400).json({ error: 'secret is required' });
       return;
     }
-    if (!opts.store.verifyDeviceSecret(deviceId, String(secret))) {
+    // Older clients only provide a secret when revoking themselves.
+    const requesterId = typeof device === 'string' ? device : deviceId;
+    if (!opts.store.verifyDeviceSecret(requesterId, String(secret))) {
       res.status(403).json({ error: 'invalid device secret' });
+      return;
+    }
+    const requester = opts.store.findDevice(requesterId);
+    const target = opts.store.findDevice(deviceId);
+    if (!target) {
+      res.status(404).json({ error: 'unknown device' });
+      return;
+    }
+    if (!requester || requester.username !== target.username) {
+      res.status(403).json({ error: 'device belongs to another user' });
       return;
     }
     const ok = opts.store.removeDevice(deviceId);
@@ -157,8 +169,7 @@ export function portalRouter(opts: PortalOptions): Router {
   // Decisions are authenticated with the *target device's own secret* (the
   // one issued at enrollment), not the shared enrollment token. The device
   // must also own the transaction being decided, and the transaction must be
-  // younger than APPROVE_WINDOW_MS. A leaked secret therefore only compromises
-  // that single device, and it can be revoked via /api/devices/:id/delete.
+  // younger than APPROVE_WINDOW_MS. Another device's secret cannot approve it.
   router.post('/api/decide', (req: Request, res: Response) => {
     const { txid, approve, device, secret } = req.body ?? {};
     const reject = (status: number, error: string): void => {
@@ -246,6 +257,7 @@ function enrollForm(username: string): string {
   </div>
   <div class="card">
     <h2 style="font-size:1rem;margin-top:0">My devices</h2>
+    <p id="device-status" role="alert"></p>
     <div id="devices" class="muted">Load after enrolling.</div>
   </div>`;
 }
