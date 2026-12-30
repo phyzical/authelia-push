@@ -88,6 +88,17 @@ for (const action of ['approve', 'deny']) {
   });
 }
 
+test('push notification names the target device', async () => {
+  const harness = workerHarness();
+  await harness.start()('push', {
+    data: {
+      json: () => ({ txid: 'tx1', username: 'alice', ipaddr: '9.9.9.9', deviceName: 'Pixel 9' }),
+    },
+  });
+  assert.equal(harness.notifications.length, 1);
+  assert.match(harness.notifications[0].body, /on Pixel 9/);
+});
+
 test('clicking the notification body opens the portal without denying the login', async () => {
   const harness = workerHarness();
   await harness.start()('notificationclick', { action: '', notification: notification() });

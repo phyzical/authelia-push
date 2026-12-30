@@ -190,7 +190,7 @@ test('JSON approval reaches the portal after the Duo middleware', async () => {
     endpoint: 'https://push.example/approval',
     keys: { p256dh: 'a', auth: 'b' },
   });
-  const tx = createTransaction(record.username, record.device, '9.9.9.9');
+  const tx = createTransaction(record.username, record.device, record.name, '9.9.9.9');
   const server = app.listen(0);
   const address = server.address();
   assert.ok(address && typeof address !== 'string');
@@ -238,6 +238,7 @@ test('auth blocks until decision and returns allow', async (t) => {
       pending = listPendingTransactions();
     }
     assert.equal(pending.length, 1);
+    assert.equal(pending[0].deviceName, 'Phone');
     const res = await fetch(`http://127.0.0.1:${port}/api/decide`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -357,6 +358,21 @@ test('enroll requires a valid enrollment code and issues a per-device secret', a
     const badList = `/api/devices?username=alice&device=${enrolled.device}&secret=nope`;
     assert.equal((await fetch(`http://127.0.0.1:${port}${badList}`)).status, 403);
 
+    // Without a device id, any of the user's device secrets authenticates
+    // (lets a fresh browser manage the whole account).
+    const other = store.addDevice('alice', 'Tablet', 'webpush', {
+      endpoint: 'https://push.example/y',
+      keys: { p256dh: 'c', auth: 'd' },
+    });
+    const anyDeviceList = `/api/devices?username=alice&secret=${other.secret}`;
+    const anyListRes = await fetch(`http://127.0.0.1:${port}${anyDeviceList}`);
+    assert.equal(anyListRes.status, 200);
+    assert.equal((await anyListRes.json()).devices.length, 2);
+    const wrongUserList = `/api/devices?username=bob&secret=${other.secret}`;
+    assert.equal((await fetch(`http://127.0.0.1:${port}${wrongUserList}`)).status, 403);
+    const badAnyList = `/api/devices?username=alice&secret=nope`;
+    assert.equal((await fetch(`http://127.0.0.1:${port}${badAnyList}`)).status, 403);
+
     // Revoke requires the secret.
     const del = (secret: string) =>
       fetch(`http://127.0.0.1:${port}/api/devices/${enrolled.device}/delete`, {
@@ -368,6 +384,41 @@ test('enroll requires a valid enrollment code and issues a per-device secret', a
     assert.equal((await del(enrolled.secret)).status, 200);
     assert.equal(store.findDevice(enrolled.device), undefined);
   } finally {
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('device rename requires the device secret and updates Duo preauth', async () => {
+  const { app, store, dir } = makeApp();
+  const subscription = { endpoint: 'https://push.example/device', keys: { p256dh: 'a', auth: 'b' } };
+  const dev = store.addDevice('alice', 'Web Push Device', 'webpush', subscription);
+  const server = app.listen(0);
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  const base = `http://127.0.0.1:${address.port}`;
+  const rename = (name: string, secret: string) => fetch(`${base}/api/devices/${dev.record.device}/name`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ name, secret }),
+  });
+  try {
+    assert.equal((await rename('Pixel 9', 'wrong')).status, 403);
+    assert.equal(store.findDevice(dev.record.device)?.name, 'Web Push Device');
+    assert.equal((await rename('  ', dev.secret)).status, 400);
+    assert.equal((await rename('Pixel 9', dev.secret)).status, 200);
+    assert.equal(store.findDevice(dev.record.device)?.name, 'Pixel 9');
+
+    const params = { username: 'alice' };
+    const preauth = await fetch(`${base}/auth/v2/preauth`, {
+      method: 'POST',
+      headers: duoHeaders('POST', '/auth/v2/preauth', params, 'nonce-after-rename'),
+      body: new URLSearchParams(params).toString(),
+    });
+    const body = await preauth.json();
+    assert.equal(body.response.devices[0].display_name, 'Pixel 9');
+  } finally {
+    server.closeAllConnections();
     server.close();
     rmSync(dir, { recursive: true, force: true });
   }

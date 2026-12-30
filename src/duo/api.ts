@@ -221,7 +221,7 @@ export function duoRouter(opts: DuoShimOptions): Router {
       return;
     }
 
-    const tx = createTransaction(username, device, ipaddr);
+    const tx = createTransaction(username, device, rec.name, ipaddr);
     opts.store.touchDevice(device);
     console.info('Duo push started', { txid: tx.txid, device });
     res.on('finish', () => {
@@ -234,7 +234,7 @@ export function duoRouter(opts: DuoShimOptions): Router {
     });
 
     try {
-      const delivered = await sendApprovalPush(sub, { txid: tx.txid, username, ipaddr });
+      const delivered = await sendApprovalPush(sub, { txid: tx.txid, username, ipaddr, deviceName: rec.name });
       if (!delivered) {
         console.warn('Duo push subscription expired', { txid: tx.txid, device });
         res.json({

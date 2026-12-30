@@ -19,12 +19,14 @@ self.addEventListener('push', (event) => {
   } catch (_) {}
 
   const title = 'Authelia login request';
+  const device = payload.deviceName ? ` on ${payload.deviceName}` : '';
   const options = {
-    body: `${payload.username || 'A user'} is trying to sign in from ${payload.ipaddr || 'an unknown IP'}.`,
+    body: `${payload.username || 'A user'} is trying to sign in from ${payload.ipaddr || 'an unknown IP'}${device}.`,
     data: {
       txid: payload.txid,
       username: payload.username,
       ipaddr: payload.ipaddr,
+      deviceName: payload.deviceName,
     },
     actions: [
       { action: 'approve', title: 'Approve' },

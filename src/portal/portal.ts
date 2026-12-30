@@ -108,22 +108,33 @@ export function portalRouter(opts: PortalOptions): Router {
 
   // List a user's devices. Authenticated with any valid device secret for
   // that user (the shared enrollment token is no longer accepted here).
+  // `device` is optional: when omitted, any of the user's enrolled devices
+  // may authenticate, which lets a freshly-opened browser manage the whole
+  // account once the user pastes one device secret.
   router.get('/api/devices', (req: Request, res: Response) => {
     const username = String(req.query.username ?? '');
     const deviceId = String(req.query.device ?? '');
     const secret = String(req.query.secret ?? '');
-    if (!username || !deviceId || !secret) {
-      res.status(400).json({ error: 'username, device, and secret are required' });
+    if (!username || !secret) {
+      res.status(400).json({ error: 'username and secret are required' });
       return;
     }
-    const rec = opts.store.findDevice(deviceId);
-    if (!rec || rec.username !== username) {
-      res.status(404).json({ error: 'unknown device' });
-      return;
-    }
-    if (!opts.store.verifyDeviceSecret(deviceId, secret)) {
-      res.status(403).json({ error: 'invalid device secret' });
-      return;
+    if (deviceId) {
+      const rec = opts.store.findDevice(deviceId);
+      if (!rec || rec.username !== username) {
+        res.status(404).json({ error: 'unknown device' });
+        return;
+      }
+      if (!opts.store.verifyDeviceSecret(deviceId, secret)) {
+        res.status(403).json({ error: 'invalid device secret' });
+        return;
+      }
+    } else {
+      const candidates = opts.store.listDevices(username);
+      if (!candidates.some((d) => opts.store.verifyDeviceSecret(d.device, secret))) {
+        res.status(403).json({ error: 'invalid device secret' });
+        return;
+      }
     }
     res.json({
       devices: opts.store.listDevices(username).map((d) => ({
@@ -134,6 +145,32 @@ export function portalRouter(opts: PortalOptions): Router {
         lastUsedAt: d.lastUsedAt,
       })),
     });
+  });
+
+  // Rename a device (shown in Authelia's 2FA device picker). Authenticated
+  // with the target device's own secret.
+  router.post('/api/devices/:device/name', (req: Request, res: Response) => {
+    const { name, secret } = req.body ?? {};
+    const deviceId = req.params.device;
+    if (!secret) {
+      res.status(400).json({ error: 'secret is required' });
+      return;
+    }
+    if (!opts.store.verifyDeviceSecret(deviceId, String(secret))) {
+      res.status(403).json({ error: 'invalid device secret' });
+      return;
+    }
+    const trimmed = typeof name === 'string' ? name.trim() : '';
+    if (!trimmed) {
+      res.status(400).json({ error: 'name is required' });
+      return;
+    }
+    const ok = opts.store.renameDevice(deviceId, trimmed.slice(0, 64));
+    if (!ok) {
+      res.status(404).json({ error: 'unknown device' });
+      return;
+    }
+    res.json({ device: deviceId, name: trimmed.slice(0, 64) });
   });
 
   // An enrolled device may revoke devices belonging to the same username.
@@ -226,6 +263,7 @@ function page(title: string, body: string): string {
     body { font-family: system-ui, sans-serif; max-width: 480px; margin: 2rem auto; padding: 0 1rem; }
     h1 { font-size: 1.4rem; }
     input, button { font-size: 1rem; padding: .5rem; margin: .25rem 0; width: 100%; box-sizing: border-box; }
+    .rename-input { width: auto; }
     button { background: #2563eb; color: #fff; border: 0; border-radius: 6px; cursor: pointer; }
     .deny { background: #dc2626; }
     .card { border: 1px solid #ddd; border-radius: 8px; padding: 1rem; margin: .5rem 0; }
@@ -257,6 +295,14 @@ function enrollForm(username: string): string {
   </div>
   <div class="card">
     <h2 style="font-size:1rem;margin-top:0">My devices</h2>
+    <p class="muted">Manage every device on this account: enter your username and a device secret
+      (this device's is used automatically; on a new browser, paste the secret shown when you
+      enrolled any device), then Load.</p>
+    <label>Device secret
+      <input id="secret" type="password" autocomplete="off"
+        placeholder="only needed on a browser that is not enrolled yet">
+    </label>
+    <button id="load-devices">Load my devices</button>
     <p id="device-status" role="alert"></p>
     <div id="devices" class="muted">Load after enrolling.</div>
   </div>`;

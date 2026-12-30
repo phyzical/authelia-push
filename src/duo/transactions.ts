@@ -23,6 +23,9 @@ export interface PendingTransaction {
   txid: string;
   username: string;
   device: string;
+  // Display name of the target device, so the portal can show which device
+  // a pending approval belongs to.
+  deviceName: string;
   ipaddr: string;
   createdAt: number;
   expiresAt: number;
@@ -34,12 +37,13 @@ export interface PendingTransaction {
 export const TX_TTL_MS = 2 * 60 * 1000; // Duo pushes expire after ~2 minutes
 const transactions = new Map<string, PendingTransaction>();
 
-export function createTransaction(username: string, device: string, ipaddr: string): PendingTransaction {
+export function createTransaction(username: string, device: string, deviceName: string, ipaddr: string): PendingTransaction {
   const now = Date.now();
   const tx: PendingTransaction = {
     txid: randomUUID().replace(/-/g, ''),
     username,
     device,
+    deviceName,
     ipaddr,
     createdAt: now,
     expiresAt: now + TX_TTL_MS,

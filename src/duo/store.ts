@@ -115,6 +115,14 @@ export class Store {
     return this.data.devices.length < before;
   }
 
+  renameDevice(deviceId: string, name: string): boolean {
+    const d = this.findDevice(deviceId);
+    if (!d) return false;
+    d.name = name;
+    this.persist();
+    return true;
+  }
+
   touchDevice(deviceId: string): void {
     const d = this.findDevice(deviceId);
     if (d) {

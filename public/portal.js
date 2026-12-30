@@ -80,20 +80,27 @@ async function enroll() {
   }
 }
 
+// The device whose secret authenticates management requests. Normally this
+// device's own credentials; on a fresh browser the user can paste any
+// enrolled device's secret to manage the whole account.
+function currentSecret() {
+  return localStorage.getItem('duoshim-secret') || $('secret')?.value?.trim() || '';
+}
+
 async function loadDevices() {
-  const username = $('username')?.value.trim() || localStorage.getItem('duoshim-username');
+  const username = $('username')?.value?.trim() || localStorage.getItem('duoshim-username');
   const device = localStorage.getItem('duoshim-device');
-  const secret = localStorage.getItem('duoshim-secret');
+  const secret = currentSecret();
   const el = $('devices');
   if (!el) return;
-  if (!username || !device || !secret) {
-    el.textContent = 'Enroll a device first to manage devices.';
+  if (!username || !secret) {
+    el.textContent = 'Enter your username and a device secret (this device\'s, or paste one from another enrolled device) to manage devices.';
     return;
   }
   try {
-    const res = await fetch(
-      `/api/devices?username=${encodeURIComponent(username)}&device=${encodeURIComponent(device)}&secret=${encodeURIComponent(secret)}`,
-    );
+    const params = new URLSearchParams({ username, secret });
+    if (device) params.set('device', device);
+    const res = await fetch(`/api/devices?${params}`);
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Failed to load devices.');
     if (!data.devices.length) {
@@ -104,6 +111,8 @@ async function loadDevices() {
       .map(
         (d) => `<div class="card"><strong>${escapeHtml(d.name)}</strong>${d.device === device ? ' (this device)' : ''}<br>
           <span class="muted">${escapeHtml(d.device)} · enrolled ${new Date(d.createdAt).toLocaleString()}</span><br>
+          <input class="rename-input" id="rename-${escapeHtml(d.device)}" value="${escapeHtml(d.name)}" maxlength="64">
+          <button onclick="renameDevice('${escapeHtml(d.device)}')">Rename</button>
           ${d.device === device ? '' : `<button class="deny" onclick="deleteDevice('${escapeHtml(d.device)}')">Remove</button>`}</div>`,
       )
       .join('');
@@ -112,18 +121,42 @@ async function loadDevices() {
   }
 }
 
-async function deleteDevice(targetDevice) {
-  const device = localStorage.getItem('duoshim-device');
-  const secret = localStorage.getItem('duoshim-secret');
+async function renameDevice(targetDevice) {
+  const secret = currentSecret();
   const status = $('device-status');
   status.textContent = '';
   try {
-    if (!device || !secret) throw new Error('Enroll a device first to manage devices.');
+    if (!secret) throw new Error('Provide a device secret to manage devices.');
+    const name = $(`rename-${targetDevice}`).value.trim();
+    if (!name) throw new Error('Device name is required.');
+    const res = await fetch(`/api/devices/${encodeURIComponent(targetDevice)}/name`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      redirect: 'error',
+      body: JSON.stringify({ name, secret }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to rename device.');
+    await loadDevices();
+  } catch (err) {
+    status.textContent = String(err.message || err);
+  }
+}
+window.renameDevice = renameDevice;
+
+async function deleteDevice(targetDevice) {
+  const device = localStorage.getItem('duoshim-device');
+  const secret = currentSecret();
+  const status = $('device-status');
+  status.textContent = '';
+  try {
+    if (!secret) throw new Error('Provide a device secret to manage devices.');
     const res = await fetch(`/api/devices/${encodeURIComponent(targetDevice)}/delete`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       redirect: 'error',
-      body: JSON.stringify({ device, secret }),
+      // Older clients only send `device` when revoking their own device.
+      body: JSON.stringify(device ? { device, secret } : { secret }),
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Failed to remove device.');
@@ -157,7 +190,7 @@ async function pollPending() {
       .map(
         (t) => `<div class="card">
           <strong>${escapeHtml(t.username)}</strong> wants to sign in<br>
-          <span class="muted">from ${escapeHtml(t.ipaddr)} · device ${escapeHtml(t.device)}</span><br>
+          <span class="muted">from ${escapeHtml(t.ipaddr)} · ${escapeHtml(t.deviceName || t.device)}</span><br>
           <button onclick="decide('${escapeHtml(t.txid)}', true)">Approve</button>
           <button class="deny" onclick="decide('${escapeHtml(t.txid)}', false)">Deny</button>
         </div>`,
@@ -218,6 +251,8 @@ if ('serviceWorker' in navigator) {
 
 const enrollBtn = $('enroll');
 if (enrollBtn) enrollBtn.addEventListener('click', enroll);
+const loadBtn = $('load-devices');
+if (loadBtn) loadBtn.addEventListener('click', loadDevices);
 if ($('devices')) loadDevices();
 if ($('pending')) {
   pollPending();

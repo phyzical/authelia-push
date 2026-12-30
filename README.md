@@ -80,7 +80,7 @@ sequenceDiagram
     A->>S: POST /auth/v2/preauth (signed)
     S-->>A: enrolled devices [push]
     A->>S: POST /auth/v2/auth (signed)
-    S->>P: web push (txid, username, ip)
+    S->>P: web push (txid, username, ip, device name)
     S-->>A: (request held open, up to 2 min)
     P->>D: notification: Approve / Deny
     D->>S: POST /api/decide (device secret)
@@ -205,9 +205,18 @@ duo_api:
    The `make`/npm script prints the ready-to-open enroll URL.
 
 2. The user opens `https://<shim-host>/enroll`, enters their Authelia
-   username and the code, and grants notification permission.
+   username, a device name, and the code, and grants notification permission.
 3. The browser subscribes to the push service; the device appears in the
    Authelia 2FA device picker on next login.
+
+Devices can be renamed later from the enroll page ("My devices"): edit the
+name and press Rename. The new name shows in Authelia's device picker on the
+next login.
+
+All of a username's devices can be managed from any browser: enter the
+username and any enrolled device's secret (the one shown once at that
+device's enrollment) in the "Device secret" field and press Load. On the
+device you enrolled with, this happens automatically.
 
 On Android the notification arrives as a system notification with
 Approve/Deny actions. On iOS the site must be added to the Home Screen

@@ -29,6 +29,9 @@ export interface PushPayload {
   txid: string;
   username: string;
   ipaddr: string;
+  // Display name of the target device, so the notification can say which
+  // device is being asked to approve.
+  deviceName?: string;
 }
 
 /**
