@@ -32,10 +32,24 @@ async function enroll() {
     status.textContent = 'Subscribing to push service…';
     const reg = await navigator.serviceWorker.ready;
     const { vapidPublicKey } = await fetch('/api/config').then((r) => r.json());
-    const subscription = await reg.pushManager.subscribe({
-      userVisibleOnly: true,
-      applicationServerKey: urlBase64ToUint8Array(vapidPublicKey),
-    });
+    let subscription = await reg.pushManager.getSubscription();
+    if (subscription && subscription.options.applicationServerKey) {
+      const currentKey = subscription.options.applicationServerKey;
+      const expectedKey = urlBase64ToUint8Array(vapidPublicKey);
+      const keysMatch = currentKey.length === expectedKey.length &&
+        currentKey.every((byte, i) => byte === expectedKey[i]);
+      if (!keysMatch) {
+        status.textContent = 'VAPID key changed — re-subscribing…';
+        await subscription.unsubscribe();
+        subscription = null;
+      }
+    }
+    if (!subscription) {
+      subscription = await reg.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: urlBase64ToUint8Array(vapidPublicKey),
+      });
+    }
 
     status.textContent = 'Enrolling device…';
     const res = await fetch('/api/enroll', {
