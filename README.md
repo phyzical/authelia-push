@@ -179,7 +179,15 @@ duo_api:
 
 ## Device enrollment
 
-1. An operator mints a one-time enrollment code for the user:
+1. An operator mints a one-time enrollment code for the user. With a `.env`
+   containing `ENROLL_TOKEN` (and optionally `SHIM_BASE_URL`):
+
+   ```bash
+   make enroll-code USERNAME=alice
+   # or: npm run enroll-code -- alice --base-url https://<shim-host>
+   ```
+
+   Or call the API directly:
 
    ```bash
    curl -s https://<shim-host>/api/enroll-code \
@@ -187,6 +195,8 @@ duo_api:
      -d '{"username":"alice","token":"<ENROLL_TOKEN>"}'
    # -> {"code":"AbC123..."}   (valid 10 minutes, single use)
    ```
+
+   The `make`/npm script prints the ready-to-open enroll URL.
 
 2. The user opens `https://<shim-host>/enroll`, enters their Authelia
    username and the code, and grants notification permission.

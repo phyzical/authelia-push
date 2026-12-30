@@ -9,6 +9,7 @@
     "start": "node dist/server.js",
     "dev": "tsx watch src/server.ts",
     "genkeys": "tsx scripts/genkeys.ts",
+    "enroll-code": "tsx scripts/enroll-code.ts",
     "test": "tsx --test test/*.test.ts"
   },
   "dependencies": {
