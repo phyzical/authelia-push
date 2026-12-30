@@ -59,7 +59,6 @@ async function enroll() {
     localStorage.setItem('duoshim-secret', data.secret);
 
     // Give the service worker the secret so it can authenticate approve/deny.
-    const reg = await navigator.serviceWorker.ready;
     if (reg.active) reg.active.postMessage({ type: 'duo-shim-credentials', device: data.device, secret: data.secret });
     loadDevices();
   } catch (err) {
