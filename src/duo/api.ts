@@ -223,10 +223,20 @@ export function duoRouter(opts: DuoShimOptions): Router {
 
     const tx = createTransaction(username, device, ipaddr);
     opts.store.touchDevice(device);
+    console.info('Duo push started', { txid: tx.txid, device });
+    res.on('finish', () => {
+      console.info('Duo auth response sent', { txid: tx.txid, device, status: tx.status });
+    });
+    res.on('close', () => {
+      if (!res.writableFinished) {
+        console.warn('Duo auth connection closed before response', { txid: tx.txid, device, status: tx.status });
+      }
+    });
 
     try {
       const delivered = await sendApprovalPush(sub, { txid: tx.txid, username, ipaddr });
       if (!delivered) {
+        console.warn('Duo push subscription expired', { txid: tx.txid, device });
         res.json({
           stat: 'FAIL', code: 40004,
           message: 'Push subscription expired',
@@ -234,14 +244,16 @@ export function duoRouter(opts: DuoShimOptions): Router {
         });
         return;
       }
+      console.info('Duo push accepted by push service', { txid: tx.txid, device });
     } catch (err) {
-      console.error('push delivery failed', err);
+      console.error('push delivery failed', { txid: tx.txid, device }, err);
       res.json({ stat: 'FAIL', code: 50000, message: 'Push delivery error', response: {} });
       return;
     }
 
     // Block until the user decides or the transaction expires.
     const outcome = await waitForDecision(tx.txid, TX_POLL_MS);
+    console.info('Duo push completed', { txid: tx.txid, device, outcome });
 
     if (outcome === 'allowed') {
       res.json({

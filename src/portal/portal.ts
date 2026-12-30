@@ -161,33 +161,43 @@ export function portalRouter(opts: PortalOptions): Router {
   // that single device, and it can be revoked via /api/devices/:id/delete.
   router.post('/api/decide', (req: Request, res: Response) => {
     const { txid, approve, device, secret } = req.body ?? {};
+    const reject = (status: number, error: string): void => {
+      console.warn('Push decision rejected', {
+        txid: typeof txid === 'string' ? txid : undefined,
+        device: typeof device === 'string' ? device : undefined,
+        status,
+        error,
+      });
+      res.status(status).json({ error });
+    };
     if (!txid || typeof approve !== 'boolean') {
-      res.status(400).json({ error: 'txid and approve are required' });
+      reject(400, 'txid and approve are required');
       return;
     }
     if (!device || !secret) {
-      res.status(400).json({ error: 'device and secret are required' });
+      reject(400, 'device and secret are required');
       return;
     }
     const tx = listPendingTransactions().find((t) => t.txid === txid);
     if (!tx) {
-      res.status(404).json({ error: 'unknown or expired transaction' });
+      reject(404, 'unknown or expired transaction');
       return;
     }
     // Only the device the push was sent to may decide it.
     if (tx.device !== device) {
-      res.status(403).json({ error: 'device mismatch' });
+      reject(403, 'device mismatch');
       return;
     }
     if (!opts.store.verifyDeviceSecret(device, String(secret))) {
-      res.status(403).json({ error: 'invalid device secret' });
+      reject(403, 'invalid device secret');
       return;
     }
     if (Date.now() - tx.createdAt > APPROVE_WINDOW_MS) {
-      res.status(410).json({ error: 'transaction expired' });
+      reject(410, 'transaction expired');
       return;
     }
     const resolved = resolveTransaction(txid, approve);
+    console.info('Push decision processed', { txid, device, resolved: !!resolved, status: resolved?.status });
     res.json({ resolved: !!resolved, status: resolved?.status });
   });
 

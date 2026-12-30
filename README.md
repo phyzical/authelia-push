@@ -222,6 +222,25 @@ from an Authelia forward-auth requirement at your reverse proxy to avoid
 a circular login dependency. The approval endpoint still requires the
 target device's secret.
 
+### Troubleshooting an approval that does not finish login
+
+The Authelia message `Starting Duo Auth attempt` only confirms that Authelia
+started the request. Check the **duo-shim container logs** for the same attempt:
+
+```bash
+docker compose logs --since 5m duo-shim
+```
+
+Follow the shared `txid` through `Duo push started`, `Duo push accepted by push
+service`, `Push decision processed`, `Duo push completed`, and `Duo auth response
+sent`. Push-service acceptance does not confirm delivery to the browser.
+`Push decision rejected` includes the rejection reason without logging the
+device secret. If no decision entry appears, the request has not reached the
+shim's approval handler. `Duo auth connection closed before response` indicates
+that Authelia or an intervening proxy disconnected before the response finished.
+Transactions are in-memory, so all requests for an attempt must reach the same
+shim process, without a restart between push and approval.
+
 ## Docker
 
 A prebuilt image is published to GitHub Container Registry on every push to

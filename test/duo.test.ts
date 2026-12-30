@@ -212,7 +212,8 @@ test('JSON approval reaches the portal after the Duo middleware', async () => {
   }
 });
 
-test('auth blocks until decision and returns allow', async () => {
+test('auth blocks until decision and returns allow', async (t) => {
+  const info = t.mock.method(console, 'info', () => {});
   const { app, store, dir } = makeApp();
   const { record: dev, secret } = store.addDevice('alice', 'Phone', 'webpush', {
     endpoint: 'https://push.example/x',
@@ -247,6 +248,19 @@ test('auth blocks until decision and returns allow', async () => {
     const authRes = await authPromise;
     const body = await authRes.json();
     assert.equal(body.response.result, 'allow');
+    for (const message of [
+      'Duo push started',
+      'Duo push accepted by push service',
+      'Push decision processed',
+      'Duo push completed',
+      'Duo auth response sent',
+    ]) {
+      const call = info.mock.calls.find((entry) => entry.arguments[0] === message);
+      assert.ok(call, `Missing lifecycle log: ${message}`);
+      assert.equal(call.arguments[1].txid, pending[0].txid);
+      assert.equal(call.arguments[1].device, dev.device);
+    }
+    assert.ok(!JSON.stringify(info.mock.calls.map((call) => call.arguments)).includes(secret));
   } finally {
     setSender(null);
     server.close();
@@ -254,7 +268,8 @@ test('auth blocks until decision and returns allow', async () => {
   }
 });
 
-test('decide requires the target device secret and rejects mismatches', async () => {
+test('decide requires the target device secret and rejects mismatches', async (t) => {
+  const warn = t.mock.method(console, 'warn', () => {});
   const { app, store, dir } = makeApp();
   const { record: dev } = store.addDevice('alice', 'Phone', 'webpush', {
     endpoint: 'https://push.example/x',
@@ -274,6 +289,14 @@ test('decide requires the target device secret and rejects mismatches', async ()
     assert.equal((await post({ txid: 'nope', approve: true })).status, 400);
     // Unknown transaction.
     assert.equal((await post({ txid: 'nope', approve: true, device: dev.device, secret: 'x' })).status, 404);
+    assert.deepEqual(warn.mock.calls.map((call) => call.arguments), [
+      ['Push decision rejected', {
+        txid: 'nope', device: undefined, status: 400, error: 'device and secret are required',
+      }],
+      ['Push decision rejected', {
+        txid: 'nope', device: dev.device, status: 404, error: 'unknown or expired transaction',
+      }],
+    ]);
   } finally {
     server.close();
     rmSync(dir, { recursive: true, force: true });
