@@ -172,3 +172,60 @@ test('a fresh browser can manage all devices with a pasted secret', async () => 
   assert.ok(del, 'removal request must be sent');
   assert.deepEqual(JSON.parse(String(del.options?.body)), { secret: 'pasted-secret' });
 });
+
+test('the enroll page can mint an enrollment code with the shared token', async () => {
+  const requests: { url: string; options?: RequestInit }[] = [];
+  const respond = async (url: string, options?: RequestInit) => {
+    requests.push({ url, options });
+    if (url === '/api/enroll-code') {
+      return Response.json({ username: 'alice', code: 'CODE123', expiresInSeconds: 600 });
+    }
+    return Response.json({ devices: [] });
+  };
+  const portal = portalHarness(respond, {
+    storage: [['duoshim-username', 'alice']],
+    extraElements: {
+      username: { textContent: '', innerHTML: '', value: 'alice' },
+      'enroll-token': { textContent: '', innerHTML: '', value: 'the-token' },
+      code: { textContent: '', innerHTML: '', value: '' },
+      'generate-code': { textContent: '', innerHTML: '' },
+      'code-status': { textContent: '', innerHTML: '' },
+    },
+  });
+  await portal.settled;
+  portal.clickable('generate-code').click();
+  await new Promise((r) => setTimeout(r, 50));
+
+  const mint = requests.find((r) => r.url === '/api/enroll-code');
+  assert.ok(mint, 'an enrollment code request must be sent');
+  assert.equal(mint.options?.method, 'POST');
+  assert.deepEqual(JSON.parse(String(mint.options?.body)), {
+    username: 'alice', token: 'the-token',
+  });
+  // The generated code lands in the enrollment code field, ready to submit.
+  assert.equal(portal.elements.get('code').value, 'CODE123');
+  assert.match(portal.elements.get('code-status').textContent, /expires in about 10 minute/);
+  // The token is never persisted to storage.
+  assert.equal(
+    [...portal.storage.keys()].find((k) => portal.storage.get(k) === 'the-token'),
+    undefined,
+  );
+});
+
+test('a rejected enrollment token is reported without filling the code', async () => {
+  const portal = portalHarness(async () => Response.json({ error: 'invalid enrollment token' }, { status: 403 }), {
+    storage: [['duoshim-username', 'alice']],
+    extraElements: {
+      username: { textContent: '', innerHTML: '', value: 'alice' },
+      'enroll-token': { textContent: '', innerHTML: '', value: 'wrong-token' },
+      code: { textContent: '', innerHTML: '', value: 'existing-code' },
+      'generate-code': { textContent: '', innerHTML: '' },
+      'code-status': { textContent: '', innerHTML: '' },
+    },
+  });
+  await portal.settled;
+  portal.clickable('generate-code').click();
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(portal.elements.get('code').value, 'existing-code');
+  assert.match(portal.elements.get('code-status').textContent, /invalid enrollment token/);
+});

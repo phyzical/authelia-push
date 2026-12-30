@@ -294,6 +294,17 @@ function enrollForm(username: string): string {
     <p class="muted" id="status"></p>
   </div>
   <div class="card">
+    <h2 style="font-size:1rem;margin-top:0">Generate my own code</h2>
+    <p class="muted">If you already hold the enrollment token, mint a code for the username above
+      and fill it in automatically. The token is sent only to this server and is never stored.</p>
+    <label>Enrollment token
+      <input id="enroll-token" type="password" autocomplete="off"
+        placeholder="the shared token from your server configuration">
+    </label>
+    <button id="generate-code">Generate code</button>
+    <p class="muted" id="code-status"></p>
+  </div>
+  <div class="card">
     <h2 style="font-size:1rem;margin-top:0">My devices</h2>
     <p class="muted">Manage every device on this account: enter your username and a device secret
       (this device's is used automatically; on a new browser, paste the secret shown when you

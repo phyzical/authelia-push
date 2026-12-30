@@ -21,18 +21,18 @@ Read these before you start — the first one can make the whole setup fail.
 - **Requires an Authelia `master` build.** There is no easy rollback to an
   extended/stable Authelia version — the Duo client there does not work
   against a self-hosted shim, so once you are on `master` you stay on it.
-  See [TLS for the Duo hostname](#tls-for-the-duo-hostname) and
-  [Rollback is blocked once devices are enrolled](#rollback-is-blocked-once-devices-are-enrolled).
-- No OTP/passcode support (push only) — Authelia is configured for push-only
-  anyway (`PossibleMethods = [Push]`).
+  See [Authelia configuration](#authelia-configuration).
+- **Push only.** If the user types a passcode instead of tapping the push,
+  the request is rejected (`Passcodes are not supported by this shim`).
+  Authelia is configured for push-only anyway (`PossibleMethods = [Push]`).
 - The JSON-file store is fine for a handful of users; swap in SQLite/Postgres
   if you scale.
 - Transactions are in-memory; a restart drops pending approvals (users just
   retry their login).
-- Enrollment codes must be minted by an operator (or a script with the
-  `ENROLL_TOKEN`). If you want fully automated enrollment, wire
-  `/api/enroll-code` into your provisioning flow or put the portal behind
-  your IdP.
+- Enrollment codes must be minted with the `ENROLL_TOKEN` — by an operator,
+  a script, or the enroll page's "Generate my own code" form. If you want
+  fully automated enrollment, wire `/api/enroll-code` into your provisioning
+  flow or put the portal behind your IdP.
 
 ## High-level architecture
 
@@ -77,6 +77,7 @@ sequenceDiagram
     O->>S: POST /api/enroll-code (ENROLL_TOKEN)
     S-->>O: code (10 min TTL, single use, username-bound)
     O->>U: share code (out of band)
+    Note over U: or the user mints their own code<br/>at /enroll with the ENROLL_TOKEN
     U->>S: POST /api/enroll (username + code)
     S->>S: verify code, consume it
     S-->>U: device secret (shown once)
@@ -124,16 +125,20 @@ sequenceDiagram
   manage another user's devices. A leaked secret can approve logins sent to
   that device and revoke that user's devices; revoke the compromised device
   from another enrolled device.
-- **Enrollment codes**: enrollment is not open to the internet. An operator
-  (or a script) mints a short-lived, single-use, username-bound code via
-  `POST /api/enroll-code` with the shared `ENROLL_TOKEN`; the user redeems
-  that code at `/enroll`. Codes expire after 10 minutes, can only be used
-  once, and are bound to the username they were issued for — a leaked or
-  guessed code cannot be used to enroll a device for a different account.
+- **Enrollment codes**: enrollment requires a code. An operator (or a script,
+  or the enroll page's token form) mints a short-lived, single-use,
+  username-bound code via `POST /api/enroll-code` with the shared
+  `ENROLL_TOKEN`; the user redeems that code at `/enroll`. Codes expire after
+  10 minutes, can only be used once, and are bound to the username they were
+  issued for — a leaked or guessed code cannot be used to enroll a device for
+  a different account. The `/enroll` page itself is reachable by anyone who
+  can reach the portal; the code (or the token) is what gates enrollment.
 - **2-minute window**: decisions must arrive within the transaction window.
 - **TLS required in production**: Authelia's Duo client refuses plain HTTP in
   non-dev builds. Terminate TLS at your reverse proxy (or set `TLS_CERT` /
-  `TLS_KEY`) and make sure the certificate is valid for `DUO_HOSTNAME`.
+  `TLS_KEY`) and make sure the certificate is valid for `DUO_HOSTNAME` and
+  trusted by Authelia — see
+  [TLS for the Duo hostname](#tls-for-the-duo-hostname).
 - **Duo API is internal-only**: set `DUO_API_TRUSTED_PROXIES` to a
   comma-separated list of IPs/CIDRs allowed to call `/auth/v2/*` and
   `/tokens/v2/*` (e.g. the Docker bridge subnet, or your reverse proxy's
@@ -142,9 +147,14 @@ sequenceDiagram
   reverse proxy must bypass forward-auth for those prefixes (see
   [Reverse proxy](#reverse-proxy-bypassing-forward-auth-for-auth-and-tokens)),
   keep this guard on so the bypass does not open the Duo API to the internet.
-- The shared `ENROLL_TOKEN` is only used to mint enrollment codes; it never
-  appears in the enrollment form and is not needed by end users. If you need
-  stronger isolation, put the portal behind your own IdP or a VPN.
+- The shared `ENROLL_TOKEN` is only used to mint enrollment codes, and
+  `POST /api/enroll-code` is reachable by anyone who can reach the portal —
+  the token is the only thing guarding it. The enroll page's "Generate my own
+  code" field does not widen that: it calls the same endpoint, and the token
+  is never stored in the browser. Anyone who already holds the token could
+  mint codes for any username with `curl` regardless, so treat it as an admin
+  credential and, if you need stronger isolation, put the portal behind your
+  own IdP or a VPN.
 
 ## Setup
 
@@ -167,6 +177,13 @@ VAPID_SUBJECT=mailto:you@example.com
 # Optional: restrict the Duo API to internal callers (recommended when the
 # portal is also exposed publicly). Comma-separated IPs or CIDRs.
 DUO_API_TRUSTED_PROXIES=172.16.0.0/12,127.0.0.1
+
+# Optional
+# DATA_FILE=./data/store.json      # where enrolled devices are persisted
+# TLS_CERT=/path/to/cert.pem       # serve HTTPS directly instead of via proxy
+# TLS_KEY=/path/to/key.pem
+# CONFIG_FILE=./config.json        # where GENERATE_SECRETS persists secrets
+# SHIM_BASE_URL=https://<host>     # used by `make enroll-code` to build the URL
 ```
 
 ### Auto-generating secrets
@@ -272,6 +289,12 @@ possible.
    ```
 
    The `make`/npm script prints the ready-to-open enroll URL.
+
+   The enroll page also has a **"Generate my own code"** form, which is just
+   a convenience wrapper around the same `curl` call: someone who already
+   holds `ENROLL_TOKEN` can paste it there and the page mints a code for the
+   username in the form above and fills the code field automatically. The
+   token is sent to the server only and is never stored in the browser.
 
 2. The user opens `https://<shim-host>/enroll`, enters their Authelia
    username, a device name, and the code, and grants notification permission.
@@ -431,6 +454,14 @@ The compose file binds the shim to `127.0.0.1:8200`; put your reverse proxy
 (Traefik/Caddy/nginx) in front with TLS for `DUO_HOSTNAME`. To build locally
 instead of pulling, uncomment the `build: .` line in `docker-compose.yml`.
 
+The `duo-shim-data` volume holds both the device store (`/data/store.json`)
+and the generated secrets (`/data/config.json`). **Back it up** — losing it
+means every enrolled device must re-enroll.
+
+The bundled compose file pins Authelia to `authelia/authelia:latest`, which
+does **not** include the Duo second factor. Change it to `master` (or your
+own build) as described in [Authelia configuration](#authelia-configuration).
+
 ## Tests
 
 ```bash
@@ -439,5 +470,7 @@ npm test
 
 Covers Duo request signing, header parsing (including commas in dates),
 replay/nonce rejection, preauth device listing, the blocking auth flow with
-approve/deny, per-device secret enforcement, and the enrollment-code flow.
+approve/deny, per-device secret enforcement, the enrollment-code flow, device
+naming and cross-device management in the portal, and the service worker's
+approve/deny handling after a worker restart.
 

@@ -80,6 +80,33 @@ async function enroll() {
   }
 }
 
+// Mint an enrollment code with the shared enrollment token and fill it into
+// the code field. The token is used once and never persisted.
+async function generateCode() {
+  const status = $('code-status');
+  status.textContent = '';
+  try {
+    const username = $('username').value.trim();
+    const token = $('enroll-token').value.trim();
+    if (!username) throw new Error('Username is required.');
+    if (!token) throw new Error('Enrollment token is required.');
+    const res = await fetch('/api/enroll-code', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      redirect: 'error',
+      body: JSON.stringify({ username, token }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to generate a code.');
+    $('code').value = data.code;
+    const minutes = Math.round((data.expiresInSeconds || 600) / 60);
+    status.textContent = `Code generated for ${data.username}; it expires in about ${minutes} minute(s).`;
+  } catch (err) {
+    status.textContent = String(err.message || err);
+  }
+}
+window.generateCode = generateCode;
+
 // The device whose secret authenticates management requests. Normally this
 // device's own credentials; on a fresh browser the user can paste any
 // enrolled device's secret to manage the whole account.
@@ -253,6 +280,8 @@ const enrollBtn = $('enroll');
 if (enrollBtn) enrollBtn.addEventListener('click', enroll);
 const loadBtn = $('load-devices');
 if (loadBtn) loadBtn.addEventListener('click', loadDevices);
+const generateBtn = $('generate-code');
+if (generateBtn) generateBtn.addEventListener('click', generateCode);
 if ($('devices')) loadDevices();
 if ($('pending')) {
   pollPending();
