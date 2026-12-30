@@ -1,0 +1,169 @@
+// Enrollment + approval logic for the duo-shim portal.
+const $ = (id) => document.getElementById(id);
+
+async function registerServiceWorker() {
+  if (!('serviceWorker' in navigator)) throw new Error('This browser does not support service workers / web push.');
+  return navigator.serviceWorker.register('/sw.js', { scope: '/' });
+}
+
+function urlBase64ToUint8Array(base64String) {
+  const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
+  const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
+  const raw = atob(base64);
+  return Uint8Array.from([...raw].map((c) => c.charCodeAt(0)));
+}
+
+async function enroll() {
+  const status = $('status');
+  try {
+    const username = $('username').value.trim();
+    const name = $('name').value.trim() || 'Web Push Device';
+    const code = $('code').value.trim();
+    if (!username) throw new Error('Username is required.');
+    if (!code) throw new Error('Enrollment code is required.');
+
+    status.textContent = 'Requesting notification permission…';
+    const permission = await Notification.requestPermission();
+    if (permission !== 'granted') throw new Error('Notification permission was not granted.');
+
+    status.textContent = 'Registering service worker…';
+    await registerServiceWorker();
+
+    status.textContent = 'Subscribing to push service…';
+    const reg = await navigator.serviceWorker.ready;
+    const { vapidPublicKey } = await fetch('/api/config').then((r) => r.json());
+    const subscription = await reg.pushManager.subscribe({
+      userVisibleOnly: true,
+      applicationServerKey: urlBase64ToUint8Array(vapidPublicKey),
+    });
+
+    status.textContent = 'Enrolling device…';
+    const res = await fetch('/api/enroll', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        username,
+        name,
+        code,
+        subscription: subscription.toJSON(),
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Enrollment failed.');
+
+    status.textContent = `Enrolled as ${data.device}. You can now approve Authelia logins from this device.`;
+    localStorage.setItem('duoshim-device', data.device);
+    localStorage.setItem('duoshim-username', username);
+    // The per-device secret replaces the shared enrollment token for all
+    // later operations (approve/deny, list, revoke).
+    localStorage.setItem('duoshim-secret', data.secret);
+
+    // Give the service worker the secret so it can authenticate approve/deny.
+    const reg = await navigator.serviceWorker.ready;
+    if (reg.active) reg.active.postMessage({ type: 'duo-shim-credentials', device: data.device, secret: data.secret });
+    loadDevices();
+  } catch (err) {
+    status.textContent = String(err.message || err);
+  }
+}
+
+async function loadDevices() {
+  const username = $('username')?.value.trim() || localStorage.getItem('duoshim-username');
+  const device = localStorage.getItem('duoshim-device');
+  const secret = localStorage.getItem('duoshim-secret');
+  const el = $('devices');
+  if (!el) return;
+  if (!username || !device || !secret) {
+    el.textContent = 'Enroll a device first to manage devices.';
+    return;
+  }
+  try {
+    const res = await fetch(
+      `/api/devices?username=${encodeURIComponent(username)}&device=${encodeURIComponent(device)}&secret=${encodeURIComponent(secret)}`,
+    );
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to load devices.');
+    if (!data.devices.length) {
+      el.textContent = 'No devices enrolled.';
+      return;
+    }
+    el.innerHTML = data.devices
+      .map(
+        (d) => `<div class="card"><strong>${escapeHtml(d.name)}</strong>${d.device === device ? ' (this device)' : ''}<br>
+          <span class="muted">${escapeHtml(d.device)} · enrolled ${new Date(d.createdAt).toLocaleString()}</span><br>
+          ${d.device === device ? '' : `<button class="deny" onclick="deleteDevice('${escapeHtml(d.device)}')">Remove</button>`}</div>`,
+      )
+      .join('');
+  } catch (err) {
+    el.textContent = String(err.message || err);
+  }
+}
+
+async function deleteDevice(device) {
+  const secret = localStorage.getItem('duoshim-secret');
+  const res = await fetch(`/api/devices/${encodeURIComponent(device)}/delete`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ secret }),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    // A revoked/invalid secret means this device lost access; clear local state.
+    localStorage.removeItem('duoshim-device');
+    localStorage.removeItem('duoshim-secret');
+  }
+  loadDevices();
+}
+window.deleteDevice = deleteDevice;
+
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+}
+
+// If we're on the root page (not /enroll), show pending approvals when the
+// portal is open in a tab. This is a convenience; the service worker also
+// shows notifications even when the portal is closed.
+async function pollPending() {
+  const el = $('pending');
+  if (!el) return;
+  try {
+    const res = await fetch('/api/pending');
+    const data = await res.json();
+    if (!data.pending.length) {
+      el.innerHTML = '<span class="muted">No pending approvals.</span>';
+      return;
+    }
+    el.innerHTML = data.pending
+      .map(
+        (t) => `<div class="card">
+          <strong>${escapeHtml(t.username)}</strong> wants to sign in<br>
+          <span class="muted">from ${escapeHtml(t.ipaddr)} · device ${escapeHtml(t.device)}</span><br>
+          <button onclick="decide('${escapeHtml(t.txid)}', true)">Approve</button>
+          <button class="deny" onclick="decide('${escapeHtml(t.txid)}', false)">Deny</button>
+        </div>`,
+      )
+      .join('');
+  } catch (err) {
+    el.textContent = String(err.message || err);
+  }
+}
+
+async function decide(txid, approve) {
+  const device = localStorage.getItem('duoshim-device');
+  const secret = localStorage.getItem('duoshim-secret');
+  await fetch('/api/decide', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ txid, approve, device, secret }),
+  });
+  pollPending();
+}
+window.decide = decide;
+
+const enrollBtn = $('enroll');
+if (enrollBtn) enrollBtn.addEventListener('click', enroll);
+if ($('devices')) loadDevices();
+if ($('pending')) {
+  pollPending();
+  setInterval(pollPending, 3000);
+}

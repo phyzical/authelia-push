@@ -1,0 +1,320 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createHmac } from 'node:crypto';
+import express from 'express';
+import { canonicalString, signRequest, parseAuthHeader, safeCompareSig, dateWithinWindow } from '../src/duo/signing.js';
+import { Store } from '../src/duo/store.js';
+import { duoRouter } from '../src/duo/api.js';
+import { portalRouter } from '../src/portal/portal.js';
+import { initPush, setSender } from '../src/push/push.js';
+import { listPendingTransactions } from '../src/duo/transactions.js';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+const IKEY = 'IKEYTEST123456';
+const SKEY = 'secretkey1234567890';
+const HOST = 'duo-shim.test';
+
+function duoHeaders(method: string, path: string, params: Record<string, string>, nonce: string) {
+  const date = new Date().toUTCString();
+  const sig = signRequest(SKEY, method, HOST, path, nonce, params);
+  return {
+    authorization: `Duo auth=${IKEY}:${sig}, host=${HOST}, date=${date}, app=Test, nonce=${nonce}`,
+    'content-type': 'application/x-www-form-urlencoded',
+  };
+}
+
+function makeApp() {
+  const dir = mkdtempSync(join(tmpdir(), 'duoshim-'));
+  const store = new Store(join(dir, 'store.json'));
+  const app = express();
+  app.use(express.json());
+  app.use(express.urlencoded({ extended: false }));
+  app.use(duoRouter({ integrationKey: IKEY, secretKey: SKEY, hostname: HOST, store }));
+  app.use(portalRouter({ store, enrollToken: 'tok', vapidPublicKey: 'pub' }));
+  return { app, store, dir };
+}
+
+test('canonical string matches Duo spec ordering', () => {
+  const s = canonicalString('POST', HOST, '/auth/v2/auth', 'nonce1', { username: 'bob', device: 'DP1' });
+  assert.equal(s, `POST\n${HOST}\n/auth/v2/auth\nnonce1\ndevice=DP1&username=bob`);
+});
+
+test('signature verification round-trips and rejects tampering', () => {
+  const params = { username: 'bob', ipaddr: '1.2.3.4' };
+  const sig = signRequest(SKEY, 'POST', HOST, '/auth/v2/auth', 'n1', params);
+  assert.ok(safeCompareSig(sig, signRequest(SKEY, 'POST', HOST, '/auth/v2/auth', 'n1', params)));
+  assert.ok(!safeCompareSig(sig, signRequest('wrong', 'POST', HOST, '/auth/v2/auth', 'n1', params)));
+});
+
+test('parseAuthHeader extracts fields', () => {
+  const hdr = parseAuthHeader(`Duo auth=${IKEY}:abc, host=${HOST}, date=${new Date().toUTCString()}, app=T, nonce=n2`);
+  assert.equal(hdr?.ikey, IKEY);
+  assert.equal(hdr?.signature, 'abc');
+  assert.equal(hdr?.nonce, 'n2');
+});
+
+test('date window rejects stale requests', () => {
+  assert.ok(dateWithinWindow(new Date().toUTCString()));
+  assert.ok(!dateWithinWindow(new Date(Date.now() - 10 * 60 * 1000).toUTCString()));
+});
+
+test('ping works unauthenticated; signed endpoints reject bad auth', async () => {
+  const { app, dir } = makeApp();
+  const server = app.listen(0);
+  const port = (server.address() as any).port;
+  try {
+    let res = await fetch(`http://127.0.0.1:${port}/auth/v2/ping`);
+    assert.equal(res.status, 200);
+    assert.equal((await res.json()).stat, 'OK');
+
+    res = await fetch(`http://127.0.0.1:${port}/auth/v2/check`);
+    assert.equal(res.status, 401);
+
+    res = await fetch(`http://127.0.0.1:${port}/auth/v2/check`, {
+      headers: duoHeaders('GET', '/auth/v2/check', {}, 'nonce-a'),
+    });
+    assert.equal(res.status, 200);
+
+    // Replay same nonce -> rejected.
+    res = await fetch(`http://127.0.0.1:${port}/auth/v2/check`, {
+      headers: duoHeaders('GET', '/auth/v2/check', {}, 'nonce-a'),
+    });
+    assert.equal(res.status, 401);
+  } finally {
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('preauth lists enrolled devices with push capability', async () => {
+  const { app, store, dir } = makeApp();
+  store.addDevice('alice', 'Phone', 'webpush', {
+    endpoint: 'https://push.example/x',
+    keys: { p256dh: 'a', auth: 'b' },
+  });
+  const server = app.listen(0);
+  const port = (server.address() as any).port;
+  try {
+    const params = { username: 'alice' };
+    const res = await fetch(`http://127.0.0.1:${port}/auth/v2/preauth`, {
+      method: 'POST',
+      headers: duoHeaders('POST', '/auth/v2/preauth', params, 'nonce-p1'),
+      body: new URLSearchParams(params).toString(),
+    });
+    const body = await res.json();
+    assert.equal(body.stat, 'OK', JSON.stringify(body));
+    assert.equal(body.response.result, 'auth');
+    assert.equal(body.response.devices.length, 1);
+    assert.deepEqual(body.response.devices[0].capabilities, ['push']);
+    assert.ok(body.response.enroll_portal_url.includes('/enroll'));
+  } finally {
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('auth blocks until decision and returns allow', async () => {
+  const { app, store, dir } = makeApp();
+  const { record: dev, secret } = store.addDevice('alice', 'Phone', 'webpush', {
+    endpoint: 'https://push.example/x',
+    keys: { p256dh: 'a', auth: 'b' },
+  });
+  // Stub the actual push delivery so the test does not hit the network.
+  setSender(async () => true);
+  const server = app.listen(0);
+  const port = (server.address() as any).port;
+  try {
+    const params = { username: 'alice', device: dev.device, ipaddr: '9.9.9.9', factor: 'push' };
+    const authPromise = fetch(`http://127.0.0.1:${port}/auth/v2/auth`, {
+      method: 'POST',
+      headers: duoHeaders('POST', '/auth/v2/auth', params, 'nonce-auth1'),
+      body: new URLSearchParams(params).toString(),
+    });
+
+    // Wait for the transaction to appear, then approve it via the portal API.
+    let pending = [];
+    for (let i = 0; i < 40 && pending.length === 0; i++) {
+      await new Promise((r) => setTimeout(r, 50));
+      pending = listPendingTransactions();
+    }
+    assert.equal(pending.length, 1);
+    const res = await fetch(`http://127.0.0.1:${port}/api/decide`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ txid: pending[0].txid, approve: true, device: dev.device, secret }),
+    });
+    assert.equal(res.status, 200);
+
+    const authRes = await authPromise;
+    const body = await authRes.json();
+    assert.equal(body.response.result, 'allow');
+  } finally {
+    setSender(null);
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('decide requires the target device secret and rejects mismatches', async () => {
+  const { app, store, dir } = makeApp();
+  const { record: dev } = store.addDevice('alice', 'Phone', 'webpush', {
+    endpoint: 'https://push.example/x',
+    keys: { p256dh: 'a', auth: 'b' },
+  });
+  const server = app.listen(0);
+  const port = (server.address() as any).port;
+  try {
+    const post = (body: object) =>
+      fetch(`http://127.0.0.1:${port}/api/decide`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+
+    // Missing credentials.
+    assert.equal((await post({ txid: 'nope', approve: true })).status, 400);
+    // Unknown transaction.
+    assert.equal((await post({ txid: 'nope', approve: true, device: dev.device, secret: 'x' })).status, 404);
+  } finally {
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('enroll requires a valid enrollment code and issues a per-device secret', async () => {
+  const { app, store, dir } = makeApp();
+  const server = app.listen(0);
+  const port = (server.address() as any).port;
+  const post = (path: string, body: object) =>
+    fetch(`http://127.0.0.1:${port}${path}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+  try {
+    // Enrollment without a code is rejected.
+    assert.equal(
+      (await post('/api/enroll', { username: 'alice', subscription: { endpoint: 'https://p/x', keys: { p256dh: 'a', auth: 'b' } } })).status,
+      400,
+    );
+
+    // Mint a code (requires the enrollment token).
+    const codeRes = await post('/api/enroll-code', { username: 'alice', token: 'tok' });
+    assert.equal(codeRes.status, 200);
+    const { code } = await codeRes.json();
+    assert.ok(code);
+
+    // A code for the wrong username is rejected.
+    assert.equal(
+      (await post('/api/enroll', { username: 'bob', code, subscription: { endpoint: 'https://p/x', keys: { p256dh: 'a', auth: 'b' } } })).status,
+      403,
+    );
+
+    // Enroll via the portal API with the correct code.
+    const enrollRes = await post('/api/enroll', {
+      username: 'alice',
+      name: 'Phone',
+      code,
+      subscription: { endpoint: 'https://push.example/x', keys: { p256dh: 'a', auth: 'b' } },
+    });
+    const enrolled = await enrollRes.json();
+    assert.equal(enrollRes.status, 200);
+    assert.ok(enrolled.secret, 'enrollment must return a per-device secret');
+    assert.ok(store.verifyDeviceSecret(enrolled.device, enrolled.secret));
+    assert.ok(!store.verifyDeviceSecret(enrolled.device, 'wrong'));
+
+    // The same code cannot be reused.
+    assert.equal(
+      (await post('/api/enroll', { username: 'alice', code, subscription: { endpoint: 'https://p/y', keys: { p256dh: 'a', auth: 'b' } } })).status,
+      403,
+    );
+
+    // List devices requires the secret.
+    const listUrl = `/api/devices?username=alice&device=${enrolled.device}&secret=${enrolled.secret}`;
+    assert.equal((await fetch(`http://127.0.0.1:${port}${listUrl}`)).status, 200);
+    const badList = `/api/devices?username=alice&device=${enrolled.device}&secret=nope`;
+    assert.equal((await fetch(`http://127.0.0.1:${port}${badList}`)).status, 403);
+
+    // Revoke requires the secret.
+    const del = (secret: string) =>
+      fetch(`http://127.0.0.1:${port}/api/devices/${enrolled.device}/delete`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ secret }),
+      });
+    assert.equal((await del('wrong')).status, 403);
+    assert.equal((await del(enrolled.secret)).status, 200);
+    assert.equal(store.findDevice(enrolled.device), undefined);
+  } finally {
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('decide rejects a valid secret from the wrong device', async () => {
+  const { app, store, dir } = makeApp();
+  const a = store.addDevice('alice', 'A', 'webpush', { endpoint: 'https://p/a', keys: { p256dh: 'a', auth: 'b' } });
+  const b = store.addDevice('alice', 'B', 'webpush', { endpoint: 'https://p/b', keys: { p256dh: 'a', auth: 'b' } });
+  setSender(async () => true);
+  const server = app.listen(0);
+  const port = (server.address() as any).port;
+  try {
+    // Trigger a push to device A via the Duo API.
+    const params = { username: 'alice', device: a.record.device, ipaddr: '9.9.9.9', factor: 'push' };
+    const authPromise = fetch(`http://127.0.0.1:${port}/auth/v2/auth`, {
+      method: 'POST',
+      headers: duoHeaders('POST', '/auth/v2/auth', params, 'nonce-mismatch'),
+      body: new URLSearchParams(params).toString(),
+    });
+
+    let pending = [];
+    for (let i = 0; i < 40 && pending.length === 0; i++) {
+      await new Promise((r) => setTimeout(r, 50));
+      pending = listPendingTransactions();
+    }
+    assert.equal(pending.length, 1);
+
+    // Device B's secret must not decide device A's transaction.
+    const res = await fetch(`http://127.0.0.1:${port}/api/decide`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ txid: pending[0].txid, approve: true, device: b.record.device, secret: b.secret }),
+    });
+    assert.equal(res.status, 403);
+
+    // Clean up: approve with the correct device so the auth call resolves.
+    await fetch(`http://127.0.0.1:${port}/api/decide`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ txid: pending[0].txid, approve: true, device: a.record.device, secret: a.secret }),
+    });
+    await authPromise;
+  } finally {
+    setSender(null);
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('isTrusted matches IPs and CIDRs', async () => {
+  const { isTrusted } = await import('../src/duo/trust.js');
+  assert.ok(isTrusted('127.0.0.1', ['127.0.0.1']));
+  assert.ok(!isTrusted('10.0.0.5', ['127.0.0.1']));
+  assert.ok(isTrusted('172.18.0.5', ['172.16.0.0/12']));
+  assert.ok(!isTrusted('172.32.0.1', ['172.16.0.0/12']));
+  assert.ok(isTrusted('::1', ['::1/128']));
+  assert.ok(isTrusted('fd00::5', ['fd00::/64']));
+  assert.ok(!isTrusted('fd00:0:0:1::5', ['fd00::/64']));
+  assert.ok(!isTrusted('', ['127.0.0.1']));
+  assert.ok(!isTrusted('127.0.0.1', []));
+});
+
+test('vapid keys can be generated', async () => {
+  // smoke: web-push is importable and key generation works
+  const webpush = (await import('web-push')).default;
+  const keys = webpush.generateVAPIDKeys();
+  assert.ok(keys.publicKey.length > 40);
+  assert.ok(keys.privateKey.length > 40);
+});

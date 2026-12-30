@@ -1,0 +1,42 @@
+services:
+  duo-shim:
+    # Prebuilt image published by the GitHub Actions workflow:
+    image: ghcr.io/phyzical/duo-shim:latest
+    # To build locally instead, uncomment:
+    # build: .
+    ports:
+      - "127.0.0.1:8200:8200"   # only expose on loopback; put TLS in front via your proxy
+    environment:
+      DUO_HOSTNAME: ${DUO_HOSTNAME:-duo-shim.local}
+      DUO_INTEGRATION_KEY: ${DUO_INTEGRATION_KEY:?set DUO_INTEGRATION_KEY}
+      DUO_SECRET_KEY: ${DUO_SECRET_KEY:?set DUO_SECRET_KEY}
+      ENROLL_TOKEN: ${ENROLL_TOKEN:?set ENROLL_TOKEN}
+      VAPID_PUBLIC_KEY: ${VAPID_PUBLIC_KEY:?run npm run genkeys}
+      VAPID_PRIVATE_KEY: ${VAPID_PRIVATE_KEY:?run npm run genkeys}
+      VAPID_SUBJECT: ${VAPID_SUBJECT:-mailto:admin@example.com}
+      # Restrict the Duo API to internal callers. Adjust the CIDR to your
+      # Docker network / reverse proxy address.
+      DUO_API_TRUSTED_PROXIES: ${DUO_API_TRUSTED_PROXIES:-}
+    volumes:
+      - duo-shim-data:/data
+    restart: unless-stopped
+
+  authelia:
+    image: authelia/authelia:latest
+    # ... your existing authelia config; point duo_api at this shim:
+    #
+    # duo_api:
+    #   hostname: duo-shim.local       # must match DUO_HOSTNAME above
+    #   integration_key: <same as DUO_INTEGRATION_KEY>
+    #   secret_key: <same as DUO_SECRET_KEY>
+    #   enable_self_enrollment: false
+    #
+    # Authelia resolves duo-shim.local to the shim container and calls it over
+    # HTTPS. For local testing without real certs, terminate TLS at your
+    # reverse proxy and set TLS_CERT/TLS_KEY here, or run both behind a proxy
+    # that provides certificates for duo-shim.local.
+    depends_on:
+      - duo-shim
+
+volumes:
+  duo-shim-data:
