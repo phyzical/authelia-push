@@ -1,4 +1,4 @@
-import { Router, urlencoded, type Request, type Response } from 'express';
+import { Router, text, type Request, type Response } from 'express';
 import {
   parseAuthHeader,
   parseBasicAuth,
@@ -44,7 +44,25 @@ export interface DuoShimOptions {
  */
 export function duoRouter(opts: DuoShimOptions): Router {
   const router = Router();
-  router.use(urlencoded({ extended: false, limit: '64kb' }));
+  router.use(text({ type: 'application/x-www-form-urlencoded', limit: '64kb' }));
+  // Preserve form bytes and repeated keys without re-reading portal JSON
+  // requests, whose streams have already been consumed by express.json().
+  router.use((req: Request, res: Response, next) => {
+    if (typeof req.body !== 'string') {
+      next();
+      return;
+    }
+    const raw = req.body;
+    (req as Request & { rawBody?: string }).rawBody = raw;
+    const multi = new URLSearchParams(raw);
+    const body: Record<string, string | string[]> = {};
+    for (const key of new Set(multi.keys())) {
+      const values = multi.getAll(key);
+      body[key] = values.length > 1 ? values : (values[0] ?? '');
+    }
+    req.body = body;
+    next();
+  });
 
   // ---- Duo API auth middleware (signed requests only) -------------------
   function authenticate(req: Request, res: Response, next: () => void): void {

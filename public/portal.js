@@ -141,6 +141,7 @@ async function pollPending() {
   if (!el) return;
   try {
     const res = await fetch('/api/pending');
+    if (!res.ok) throw new Error(`Failed to load approvals (HTTP ${res.status}).`);
     const data = await res.json();
     if (!data.pending.length) {
       el.innerHTML = '<span class="muted">No pending approvals.</span>';
@@ -164,14 +165,50 @@ async function pollPending() {
 async function decide(txid, approve) {
   const device = localStorage.getItem('duoshim-device');
   const secret = localStorage.getItem('duoshim-secret');
-  await fetch('/api/decide', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ txid, approve, device, secret }),
-  });
-  pollPending();
+  try {
+    const res = await fetch('/api/decide', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ txid, approve, device, secret }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to send decision.');
+    if (!data.resolved) throw new Error('The login request could not be resolved. Start a new login.');
+    await pollPending();
+  } catch (err) {
+    $('pending').textContent = String(err.message || err);
+  }
 }
 window.decide = decide;
+
+// The service worker may be restarted at any time and loses its in-memory
+// credentials; hand them back whenever it asks (e.g. before posting a
+// notification approve/deny decision).
+if ('serviceWorker' in navigator) {
+  const syncCredentials = (worker) => {
+    const device = localStorage.getItem('duoshim-device');
+    const secret = localStorage.getItem('duoshim-secret');
+    if (device && secret && worker) {
+      worker.postMessage({ type: 'duo-shim-credentials', device, secret });
+    }
+  };
+  navigator.serviceWorker.addEventListener('message', (event) => {
+    if (event.data && event.data.type === 'duo-shim-credentials-request') {
+      syncCredentials(event.source);
+    }
+  });
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    syncCredentials(navigator.serviceWorker.controller);
+  });
+  registerServiceWorker()
+    .then(() => navigator.serviceWorker.ready)
+    .then((reg) => syncCredentials(reg.active))
+    .catch((err) => {
+      console.error('Service worker registration failed', err);
+      const status = $('status') || $('pending');
+      if (status) status.textContent = String(err.message || err);
+    });
+}
 
 const enrollBtn = $('enroll');
 if (enrollBtn) enrollBtn.addEventListener('click', enroll);

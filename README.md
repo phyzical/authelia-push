@@ -209,6 +209,19 @@ On Android the notification arrives as a system notification with
 Approve/Deny actions. On iOS the site must be added to the Home Screen
 (PWA) for push to work.
 
+After updating the shim, open the portal once in the enrolled browser to
+update its service worker and persist the existing device credentials.
+Notification actions then work even after the worker restarts with no
+portal tab open. Clicking the notification body opens the portal; it does
+not approve or deny the login.
+
+If a decision fails, the worker displays an error notification rather than
+silently discarding it. The portal and `/api/*` must be accessible before
+Authelia second-factor authentication completes: exclude this hostname
+from an Authelia forward-auth requirement at your reverse proxy to avoid
+a circular login dependency. The approval endpoint still requires the
+target device's secret.
+
 ## Docker
 
 A prebuilt image is published to GitHub Container Registry on every push to

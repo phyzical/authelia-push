@@ -7,7 +7,7 @@ import { Store } from '../src/duo/store.js';
 import { duoRouter } from '../src/duo/api.js';
 import { portalRouter } from '../src/portal/portal.js';
 import { initPush, setSender } from '../src/push/push.js';
-import { listPendingTransactions } from '../src/duo/transactions.js';
+import { createTransaction, getTransaction, listPendingTransactions, removeTransaction } from '../src/duo/transactions.js';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -180,6 +180,34 @@ test('preauth lists enrolled devices with push capability', async () => {
     assert.ok(body.response.enroll_portal_url.includes('/enroll'));
   } finally {
     server.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('JSON approval reaches the portal after the Duo middleware', async () => {
+  const { app, store, dir } = makeApp();
+  const { record, secret } = store.addDevice('approval-user', 'Phone', 'webpush', {
+    endpoint: 'https://push.example/approval',
+    keys: { p256dh: 'a', auth: 'b' },
+  });
+  const tx = createTransaction(record.username, record.device, '9.9.9.9');
+  const server = app.listen(0);
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  try {
+    const res = await fetch(`http://127.0.0.1:${address.port}/api/decide`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ txid: tx.txid, approve: true, device: record.device, secret }),
+      signal: AbortSignal.timeout(1000),
+    });
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), { resolved: true, status: 'allowed' });
+    assert.equal(getTransaction(tx.txid)?.status, 'allowed');
+  } finally {
+    server.closeAllConnections();
+    server.close();
+    removeTransaction(tx.txid);
     rmSync(dir, { recursive: true, force: true });
   }
 });
