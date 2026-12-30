@@ -14,6 +14,26 @@ Users enroll a browser device (works on Android Chrome and iOS 16.4+ Safari
 when installed as a PWA) and get an Approve/Deny notification when they try
 to log in.
 
+## Limitations
+
+Read these before you start — the first one can make the whole setup fail.
+
+- **Requires an Authelia `master` build.** There is no easy rollback to an
+  extended/stable Authelia version — the Duo client there does not work
+  against a self-hosted shim, so once you are on `master` you stay on it.
+  See [TLS for the Duo hostname](#tls-for-the-duo-hostname) and
+  [Rollback is blocked once devices are enrolled](#rollback-is-blocked-once-devices-are-enrolled).
+- No OTP/passcode support (push only) — Authelia is configured for push-only
+  anyway (`PossibleMethods = [Push]`).
+- The JSON-file store is fine for a handful of users; swap in SQLite/Postgres
+  if you scale.
+- Transactions are in-memory; a restart drops pending approvals (users just
+  retry their login).
+- Enrollment codes must be minted by an operator (or a script with the
+  `ENROLL_TOKEN`). If you want fully automated enrollment, wire
+  `/api/enroll-code` into your provisioning flow or put the portal behind
+  your IdP.
+
 ## High-level architecture
 
 ```mermaid
@@ -118,7 +138,10 @@ sequenceDiagram
   comma-separated list of IPs/CIDRs allowed to call `/auth/v2/*` and
   `/tokens/v2/*` (e.g. the Docker bridge subnet, or your reverse proxy's
   internal address). Requests to those paths from anywhere else get a 403,
-  even if the instance is also exposed publicly for the portal.
+  even if the instance is also exposed publicly for the portal. When your
+  reverse proxy must bypass forward-auth for those prefixes (see
+  [Reverse proxy](#reverse-proxy-bypassing-forward-auth-for-auth-and-tokens)),
+  keep this guard on so the bypass does not open the Duo API to the internet.
 - The shared `ENROLL_TOKEN` is only used to mint enrollment codes; it never
   appears in the enrollment form and is not needed by end users. If you need
   stronger isolation, put the portal behind your own IdP or a VPN.
@@ -172,6 +195,12 @@ npm run build && npm start
 
 ## Authelia configuration
 
+> **Requires an Authelia build from `master`.** There is no easy rollback to
+> an extended/stable Authelia version: the Duo client there does not work
+> against a self-hosted shim, so plan to stay on `master`
+> (`authelia/authelia:master`, or build from source). See
+> [TLS for the Duo hostname](#tls-for-the-duo-hostname).
+
 ```yaml
 duo_api:
   hostname: duo-shim.local
@@ -182,6 +211,46 @@ duo_api:
 
 `duo-shim.local` must resolve to the shim (e.g. via Docker network,
 `extra_hosts`, or your DNS) and must serve valid TLS for that name.
+
+### TLS for the Duo hostname
+
+Authelia verifies the certificate it is given for `duo_api.hostname` and there
+is no "skip TLS verify" option for the Duo client, so the name must have a
+certificate Authelia trusts. Getting this right is also why there is no easy
+rollback to an extended Authelia version:
+
+- **Public name** (simplest): point `duo_api.hostname` at a real DNS name in
+  front of your reverse proxy and let the proxy terminate Let's Encrypt TLS
+  for it. The [reverse proxy section](#reverse-proxy-bypassing-forward-auth-for-auth-and-tokens)
+  covers the forward-auth bypass needed on that hostname.
+- **Internal-only name** (`duo-shim.local`): the shim can serve TLS itself
+  with `TLS_CERT` / `TLS_KEY`, but Authelia must trust the issuing CA. Issue
+  the cert from your own CA (or an internal ACME) and mount the CA bundle
+  into the Authelia container, or use a mesh/VPN that provides internal TLS.
+  A self-signed cert that Authelia does not trust will fail every Duo call
+  with a TLS verification error in the Authelia logs.
+
+### Rollback is blocked once devices are enrolled
+
+Enrollment writes device records to the shim's data directory and the user
+starts relying on push for second factor. Rolling back is therefore not a
+free operation:
+
+- **Downgrading Authelia** to a release without `duo_api` removes the second
+  factor entirely — users who already passed first factor will be stuck at a
+  step Authelia no longer knows how to render.
+- **Removing the shim** leaves Authelia calling a hostname that no longer
+  resolves, so every two-factor login fails.
+- **Recreating the shim without its data volume** loses the enrolled device
+  hashes and VAPID keys; every enrolled device stops receiving pushes and
+  must re-enroll.
+
+Before rolling back, switch the affected users' second factor to something
+the target Authelia build supports (for example `one_time_password` / TOTP)
+in `authentication.second_factor`, or temporarily lower the policy to
+`one_factor`, and re-enroll devices afterwards. Keep the shim's data volume
+and `.env` (VAPID keys, `DUO_SECRET_KEY`) backed up so a forward rollback is
+possible.
 
 ## Device enrollment
 
@@ -235,6 +304,95 @@ from an Authelia forward-auth requirement at your reverse proxy to avoid
 a circular login dependency. The approval endpoint still requires the
 target device's secret.
 
+### Reverse proxy: bypassing forward-auth for `/auth` and `/tokens`
+
+The shim serves the portal and the Duo API on the same hostname, and the
+Duo API paths all start with `/auth/v2/...` or `/tokens/v2/...`. If your
+reverse proxy applies an Authelia forward-auth rule to the whole hostname,
+those API calls would be redirected to the login page and every push would
+fail. Exclude the two API prefixes from the rule and let the shim's own
+HMAC signing (plus `DUO_API_TRUSTED_PROXIES`, if set) guard them:
+
+- Traefik (label on the router):
+
+  ```yaml
+  labels:
+    - traefik.http.middlewares.authelia.basicauth(...)  # your forward-auth middleware
+    # exclude the Duo API paths from forward-auth:
+    - traefik.http.routers.duo-shim.rule=Host(`push.example.com`) && !PathPrefix(`/auth/v2/`) && !PathPrefix(`/tokens/v2/`)
+  ```
+
+  (or attach a second, unauthenticated router/service for those prefixes)
+
+- Caddy:
+
+  ```caddyfile
+  @duoapi path /auth/v2/* /tokens/v2/*
+  handle @duoapi {
+      reverse_proxy duo-shim:8200
+  }
+  handle {
+      forward_auth authelia:9091 { ... }
+      reverse_proxy duo-shim:8200
+  }
+  ```
+
+- nginx (full server block, Authelia forward-auth via `auth_request`):
+
+  ```nginx
+  server {
+      listen 443 ssl;
+      server_name push.example.com;
+
+      ssl_certificate     /etc/nginx/certs/push.example.com.crt;
+      ssl_certificate_key /etc/nginx/certs/push.example.com.key;
+
+      # Duo API: Authelia calls these directly with an HMAC-signed request.
+      # No forward-auth here — it would redirect the API calls to the login
+      # page and every push would fail.
+      location ~ ^/(auth|tokens)/v2/ {
+          proxy_pass http://127.0.0.1:8200;
+          proxy_set_header Host              $host;
+          proxy_set_header X-Real-IP         $remote_addr;
+          proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+          proxy_set_header X-Forwarded-Proto $scheme;
+      }
+
+      # Portal, service worker, and /api/*: require an authenticated session.
+      location / {
+          auth_request /_authelia;
+          error_page 401 =302 https://auth.example.com/?rd=$scheme://$host$request_uri;
+
+          proxy_pass http://127.0.0.1:8200;
+          proxy_set_header Host              $host;
+          proxy_set_header X-Real-IP         $remote_addr;
+          proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+          proxy_set_header X-Forwarded-Proto $scheme;
+      }
+
+      # Internal endpoint Authelia's forward-auth calls to check the session.
+      location = /_authelia {
+          internal;
+          proxy_pass              http://127.0.0.1:9091/api/verify;
+          proxy_pass_request_body off;
+          proxy_set_header        Content-Length "";
+          proxy_set_header        X-Original-URL $scheme://$host$request_uri;
+          proxy_set_header        X-Forwarded-User "";
+      }
+  }
+  ```
+
+  Adjust the Authelia URL in the `error_page` redirect and the `/_authelia`
+  upstream to match your setup. If you run Authelia as a Traefik/Caddy
+  forward-auth plugin instead, keep the same split: the `~ ^/(auth|tokens)/v2/`
+  location without `auth_request`, everything else with it.
+
+Match the prefixes exactly (`/auth/v2/`, `/tokens/v2/`), not just `/auth`
+or `/tokens`, so you do not accidentally expose other paths. The Duo API
+remains protected by HMAC request signing regardless — the bypass only
+skips the *forward-auth* layer, and Authelia's calls come from the internal
+network anyway.
+
 ### Troubleshooting an approval that does not finish login
 
 The Authelia message `Starting Duo Auth attempt` only confirms that Authelia
@@ -283,15 +441,3 @@ Covers Duo request signing, header parsing (including commas in dates),
 replay/nonce rejection, preauth device listing, the blocking auth flow with
 approve/deny, per-device secret enforcement, and the enrollment-code flow.
 
-## Limitations
-
-- No OTP/passcode support (push only) — Authelia is configured for push-only
-  anyway (`PossibleMethods = [Push]`).
-- The JSON-file store is fine for a handful of users; swap in SQLite/Postgres
-  if you scale.
-- Transactions are in-memory; a restart drops pending approvals (users just
-  retry their login).
-- Enrollment codes must be minted by an operator (or a script with the
-  `ENROLL_TOKEN`). If you want fully automated enrollment, wire
-  `/api/enroll-code` into your provisioning flow or put the portal behind
-  your IdP.
