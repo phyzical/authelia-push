@@ -1,7 +1,7 @@
 services:
   duo-shim:
     # Prebuilt image published by the GitHub Actions workflow:
-    image: ghcr.io/phyzical/duo-shim:latest
+    image: ghcr.io/phyzical/authelia-push:latest
     # To build locally instead, uncomment:
     # build: .
     ports:

@@ -186,7 +186,7 @@ A prebuilt image is published to GitHub Container Registry on every push to
 `main` (and on `v*` tags):
 
 ```bash
-docker pull ghcr.io/phyzical/duo-shim:latest
+docker pull ghcr.io/phyzical/authelia-push:latest
 ```
 
 Run it with the bundled compose file (edit the environment values first):
