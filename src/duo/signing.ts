@@ -1,17 +1,8 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 
 /**
- * Duo Admin API request signing, compatible with duo_api_golang (the client
- * Authelia uses) and the official Duo security SDKs.
- *
- * Canonical string: METHOD\nHOST\nPATH\nNONCE\nPARAMS
- * where PARAMS is the canonicalized query string (sorted key=value pairs
- * joined with '&', RFC3986-encoded).
- *
- * Signature = base64( HMAC-SHA512( secretKey, canonicalString ) )
- * Authorization header:
- *   Duo auth=<integrationKey>:<signature>, host=<host>, date=<date>,
- *       app=<app>, nonce=<nonce>
+ * Supports the Duo Auth API Basic signature used by Authelia and the
+ * original nonce-based shim format.
  */
 
 export interface DuoAuthHeader {
@@ -33,8 +24,32 @@ export function canonicalParams(params: URLSearchParams | Record<string, string>
     params instanceof URLSearchParams
       ? [...params.entries()]
       : Object.entries(params);
-  entries.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  entries.sort(([ak, av], [bk, bv]) =>
+    Buffer.compare(Buffer.from(ak), Buffer.from(bk)) || Buffer.compare(Buffer.from(av), Buffer.from(bv)));
   return entries.map(([k, v]) => `${rfc3986(k)}=${rfc3986(v)}`).join('&');
+}
+
+export function signDuoRequest(
+  secretKey: string,
+  method: string,
+  host: string,
+  path: string,
+  date: string,
+  params: URLSearchParams,
+): string {
+  const canonical = [date, method.toUpperCase(), host.toLowerCase(), path, canonicalParams(params)].join('\n');
+  return createHmac('sha512', secretKey).update(canonical).digest('hex');
+}
+
+export function parseBasicAuth(header: string | undefined): { ikey: string; signature: string } | null {
+  const match = header?.match(/^Basic ([A-Za-z0-9+/]+={0,2})$/i);
+  if (!match) return null;
+  const decoded = Buffer.from(match[1], 'base64').toString('utf8');
+  const sep = decoded.indexOf(':');
+  if (sep <= 0) return null;
+  const signature = decoded.slice(sep + 1);
+  if (!/^[a-f0-9]{128}$/.test(signature)) return null;
+  return { ikey: decoded.slice(0, sep), signature };
 }
 
 export function canonicalString(

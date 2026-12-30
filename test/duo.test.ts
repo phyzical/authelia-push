@@ -30,7 +30,6 @@ function makeApp() {
   const store = new Store(join(dir, 'store.json'));
   const app = express();
   app.use(express.json());
-  app.use(express.urlencoded({ extended: false }));
   app.use(duoRouter({ integrationKey: IKEY, secretKey: SKEY, hostname: HOST, store }));
   app.use(portalRouter({ store, enrollToken: 'tok', vapidPublicKey: 'pub' }));
   return { app, store, dir };
@@ -82,6 +81,76 @@ test('ping works unauthenticated; signed endpoints reject bad auth', async () =>
       headers: duoHeaders('GET', '/auth/v2/check', {}, 'nonce-a'),
     });
     assert.equal(res.status, 401);
+  } finally {
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Authelia-style Basic requests authenticate check and form POSTs', async () => {
+  const { app, store, dir } = makeApp();
+  store.addDevice('alice', 'Phone', 'webpush', {
+    endpoint: 'https://push.example/x',
+    keys: { p256dh: 'a', auth: 'b' },
+  });
+  const server = app.listen(0);
+  const port = (server.address() as any).port;
+  const date = new Date().toUTCString().replace('GMT', '+0000');
+  const headers = (method: string, path: string, canonicalParams: string, secret = SKEY, requestDate = date, host = HOST) => {
+    const canonical = `${requestDate}\n${method}\n${host}\n${path}\n${canonicalParams}`;
+    const signature = createHmac('sha512', secret).update(canonical).digest('hex');
+    return {
+      authorization: `Basic ${Buffer.from(`${IKEY}:${signature}`).toString('base64')}`,
+      date: requestDate,
+      'content-type': 'application/x-www-form-urlencoded',
+    };
+  };
+  try {
+    const url = `http://127.0.0.1:${port}`;
+    const checkHeaders = headers('GET', '/auth/v2/check', '');
+    assert.equal((await fetch(`${url}/auth/v2/check`, { headers: checkHeaders })).status, 200);
+    // Duo's Basic format does not have a nonce; identical requests can occur in the same second.
+    assert.equal((await fetch(`${url}/auth/v2/check`, { headers: checkHeaders })).status, 200);
+    assert.equal((await fetch(`${url}/auth/v2/check`, {
+      headers: headers('GET', '/auth/v2/check', '', 'wrong'),
+    })).status, 401);
+    assert.equal((await fetch(`${url}/auth/v2/check`, {
+      headers: headers('GET', '/auth/v2/check', '', SKEY, date, 'wrong.example'),
+    })).status, 401);
+    const stale = new Date(Date.now() - 600_000).toUTCString().replace('GMT', '+0000');
+    assert.equal((await fetch(`${url}/auth/v2/check`, {
+      headers: headers('GET', '/auth/v2/check', '', SKEY, stale),
+    })).status, 401);
+
+    const preauth = await fetch(`${url}/auth/v2/preauth`, {
+      method: 'POST',
+      headers: headers('POST', '/auth/v2/preauth', 'device=a&device=z&username=alice'),
+      body: 'username=alice&device=z&device=a',
+    });
+    assert.equal(preauth.status, 200);
+    assert.equal((await preauth.json()).response.devices.length, 1);
+    const tampered = await fetch(`${url}/auth/v2/preauth`, {
+      method: 'POST',
+      headers: headers('POST', '/auth/v2/preauth', 'username=alice'),
+      body: 'username=bob',
+    });
+    assert.equal(tampered.status, 401);
+  } finally {
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('invalid legacy signature cannot consume a valid request nonce', async () => {
+  const { app, dir } = makeApp();
+  const server = app.listen(0);
+  const port = (server.address() as any).port;
+  const url = `http://127.0.0.1:${port}/auth/v2/check`;
+  const headers = duoHeaders('GET', '/auth/v2/check', {}, 'nonce-not-poisoned');
+  try {
+    const invalidSignature = { ...headers, authorization: headers.authorization.replace(`${IKEY}:`, `${IKEY}:x`) };
+    assert.equal((await fetch(url, { headers: invalidSignature })).status, 401);
+    assert.equal((await fetch(url, { headers })).status, 200);
   } finally {
     server.close();
     rmSync(dir, { recursive: true, force: true });

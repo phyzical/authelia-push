@@ -1,6 +1,8 @@
-import { Router, type Request, type Response } from 'express';
+import { Router, urlencoded, type Request, type Response } from 'express';
 import {
   parseAuthHeader,
+  parseBasicAuth,
+  signDuoRequest,
   signRequest,
   safeCompareSig,
   dateWithinWindow,
@@ -42,24 +44,24 @@ export interface DuoShimOptions {
  */
 export function duoRouter(opts: DuoShimOptions): Router {
   const router = Router();
+  router.use(urlencoded({ extended: false, limit: '64kb' }));
 
   // ---- Duo API auth middleware (signed requests only) -------------------
   function authenticate(req: Request, res: Response, next: () => void): void {
-    const hdr = parseAuthHeader(req.header('authorization'));
-    if (!hdr) {
-      res.status(401).json({ stat: 'FAIL', code: 40101, message: 'Missing authorization header', response: {} });
+    const authorization = req.header('authorization');
+    const basic = parseBasicAuth(authorization);
+    const hdr = basic ? null : parseAuthHeader(authorization);
+    if (!basic && !hdr) {
+      res.status(401).json({ stat: 'FAIL', code: 40101, message: 'Missing or invalid authorization header', response: {} });
       return;
     }
-    if (hdr.ikey !== opts.integrationKey) {
+    if ((basic?.ikey ?? hdr?.ikey) !== opts.integrationKey) {
       res.status(401).json({ stat: 'FAIL', code: 40102, message: 'Invalid integration key', response: {} });
       return;
     }
-    if (!dateWithinWindow(hdr.date)) {
+    const date = basic ? req.header('date') : hdr?.date;
+    if (!date || !dateWithinWindow(date)) {
       res.status(401).json({ stat: 'FAIL', code: 40103, message: 'Request timestamp outside allowed window', response: {} });
-      return;
-    }
-    if (!noteNonce(hdr.nonce)) {
-      res.status(401).json({ stat: 'FAIL', code: 40104, message: 'Nonce already used (replay?)', response: {} });
       return;
     }
     // Rebuild the canonical string from what the client sent. Duo signs the
@@ -70,11 +72,27 @@ export function duoRouter(opts: DuoShimOptions): Router {
     if (req.body && typeof req.body === 'object') {
       for (const [k, v] of Object.entries(req.body)) {
         if (typeof v === 'string') params.append(k, v);
+        else if (Array.isArray(v)) {
+          for (const value of v) {
+            if (typeof value === 'string') params.append(k, value);
+          }
+        }
       }
     }
-    const expected = signRequest(opts.secretKey, req.method, hdr.host, path, hdr.nonce, params);
-    if (!safeCompareSig(expected, hdr.signature)) {
+    const valid = basic
+      ? safeCompareSig(
+          Buffer.from(signDuoRequest(opts.secretKey, req.method, opts.hostname, path, date, params), 'hex').toString('base64'),
+          Buffer.from(basic.signature, 'hex').toString('base64'),
+        )
+      : hdr !== null && safeCompareSig(
+          signRequest(opts.secretKey, req.method, hdr.host, path, hdr.nonce, params), hdr.signature,
+        );
+    if (!valid) {
       res.status(401).json({ stat: 'FAIL', code: 40105, message: 'Invalid signature', response: {} });
+      return;
+    }
+    if (hdr && !noteNonce(hdr.nonce)) {
+      res.status(401).json({ stat: 'FAIL', code: 40104, message: 'Nonce already used (replay?)', response: {} });
       return;
     }
     next();

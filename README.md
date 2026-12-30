@@ -91,8 +91,10 @@ sequenceDiagram
 ## Security properties
 
 - **Duo API auth**: every Duo endpoint (except ping) requires a valid
-  HMAC-SHA512 signature over `METHOD\nHOST\nPATH\nNONCE\nPARAMS`, a timestamp
-  within a 5-minute window, and nonce replay protection.
+  HMAC-SHA512 signature and a timestamp within a 5-minute window. Authelia's
+  Duo Basic signature has no nonce, so a captured signed request can be
+  replayed within that window; use TLS and restrict network access. The
+  legacy nonce-based format additionally rejects reused nonces.
 - **Per-device secrets**: each enrolled device gets its own random secret at
   enrollment (shown once, stored only as a SHA-256 hash). Approve/deny,
   device listing, and revocation all require that device's secret, and a
