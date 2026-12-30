@@ -140,6 +140,23 @@ VAPID_SUBJECT=mailto:you@example.com
 DUO_API_TRUSTED_PROXIES=172.16.0.0/12,127.0.0.1
 ```
 
+### Auto-generating secrets
+
+Instead of generating values by hand, set `GENERATE_SECRETS=true` and start
+the app. Any secret that is not already provided (via env or `config.json`)
+is generated on first boot, printed to the log once, and saved to the config
+file (`CONFIG_FILE`, default `./config.json`; the Docker image defaults it to
+`/data/config.json`). Existing values are never overwritten — regenerating
+VAPID keys would break enrolled devices.
+
+```bash
+GENERATE_SECRETS=true npm start
+```
+
+> Note: in Docker, make sure the config file lives on a persistent volume
+> (the image already defaults `CONFIG_FILE=/data/config.json`), otherwise
+> new secrets are generated on every container recreation.
+
 Run:
 
 ```bash

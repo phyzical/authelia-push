@@ -15,5 +15,8 @@ COPY package.json ./
 COPY public ./public
 VOLUME /data
 ENV DATA_FILE=/data/store.json
+# Where GENERATE_SECRETS=true persists generated secrets. Put it under /data
+# so it survives container recreation.
+ENV CONFIG_FILE=/data/config.json
 EXPOSE 8200
 CMD ["node", "dist/server.js"]
