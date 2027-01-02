@@ -5,6 +5,7 @@ import express from 'express';
 import { canonicalString, signRequest, parseAuthHeader, safeCompareSig, dateWithinWindow } from '../src/duo/signing.js';
 import { Store } from '../src/duo/store.js';
 import { duoRouter } from '../src/duo/api.js';
+import { internalOnlyGuard } from '../src/duo/internalOnly.js';
 import { portalRouter } from '../src/portal/portal.js';
 import { initPush, setSender } from '../src/push/push.js';
 import { createTransaction, getTransaction, listPendingTransactions, removeTransaction } from '../src/duo/transactions.js';
@@ -602,6 +603,71 @@ test('isTrusted matches IPs and CIDRs', async () => {
   assert.ok(!isTrusted('fd00:0:0:1::5', ['fd00::/64']));
   assert.ok(!isTrusted('', ['127.0.0.1']));
   assert.ok(!isTrusted('127.0.0.1', []));
+});
+
+// The guard must be mounted before duoRouter, which answers /auth/v2/* itself.
+// A guard registered after the router never runs, so these tests build the
+// middleware stack in the same order server.ts does.
+function makeGuardedApp(trusted: string[]) {
+  const dir = mkdtempSync(join(tmpdir(), 'duoshim-guard-'));
+  const store = new Store(join(dir, 'store.json'));
+  const app = express();
+  app.use(express.json());
+  if (trusted.length > 0) app.use(internalOnlyGuard(trusted));
+  app.use(duoRouter({ integrationKey: IKEY, secretKey: SKEY, hostname: HOST, store }));
+  app.use(portalRouter({ store, enrollToken: 'tok', vapidPublicKey: 'pub' }));
+  return { app, dir };
+}
+
+test('the internal-only guard blocks the Duo API before the router answers it', async (t) => {
+  t.mock.method(console, 'info', () => {});
+  const { app, dir } = makeGuardedApp(['172.18.0.1']);
+  const server = app.listen(0);
+  const port = (server.address() as any).port;
+  try {
+    // A correctly signed request from an untrusted peer must still be blocked.
+    const res = await fetch(`http://127.0.0.1:${port}/auth/v2/check`, {
+      headers: duoHeaders('GET', '/auth/v2/check', {}, 'nonce-guard-1'),
+    });
+    assert.equal(res.status, 403);
+    assert.equal((await res.json()).code, 40300);
+
+    // The portal is not part of the Duo API and stays reachable.
+    const portal = await fetch(`http://127.0.0.1:${port}/api/pending`);
+    assert.equal(portal.status, 200);
+  } finally {
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('the internal-only guard trusts the socket peer and X-Forwarded-For', async (t) => {
+  t.mock.method(console, 'info', () => {});
+  const { app, dir } = makeGuardedApp(['172.18.0.1']);
+  const server = app.listen(0);
+  const port = (server.address() as any).port;
+  try {
+    // Loopback peer is untrusted, but the proxy reports a trusted client.
+    const res = await fetch(`http://127.0.0.1:${port}/auth/v2/check`, {
+      headers: {
+        ...duoHeaders('GET', '/auth/v2/check', {}, 'nonce-guard-2'),
+        'x-forwarded-for': '172.18.0.1',
+      },
+    });
+    assert.equal(res.status, 200);
+
+    // An untrusted X-Forwarded-For entry does not satisfy the guard.
+    const blocked = await fetch(`http://127.0.0.1:${port}/auth/v2/check`, {
+      headers: {
+        ...duoHeaders('GET', '/auth/v2/check', {}, 'nonce-guard-3'),
+        'x-forwarded-for': '203.0.113.9',
+      },
+    });
+    assert.equal(blocked.status, 403);
+  } finally {
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('vapid keys can be generated', async () => {

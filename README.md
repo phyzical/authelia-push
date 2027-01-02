@@ -146,6 +146,8 @@ sequenceDiagram
   reverse proxy must bypass forward-auth for those prefixes (see
   [Reverse proxy](#reverse-proxy-bypassing-forward-auth-for-auth-and-tokens)),
   keep this guard on so the bypass does not open the Duo API to the internet.
+  The guard runs before the Duo router, so it also applies to correctly
+  signed requests arriving from an untrusted address.
 - The shared `ENROLL_TOKEN` is only used to mint enrollment codes, and
   `POST /api/enroll-code` is reachable by anyone who can reach the portal —
   the token is the only thing guarding it. The enroll page's "Generate my own

@@ -1,8 +1,8 @@
-import express, { type Request, type Response, type NextFunction } from 'express';
+import express from 'express';
 import { readFileSync, existsSync, writeFileSync, mkdirSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import webpush from 'web-push';
-import { isTrusted } from './duo/trust.js';
+import { internalOnlyGuard } from './duo/internalOnly.js';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Store } from './duo/store.js';
@@ -116,6 +116,28 @@ const app = express();
 
 app.use(express.json({ limit: '64kb' }));
 
+// Defense in depth: the Duo API (/auth/v2/*, /tokens/v2/*) is only ever
+// called by Authelia over the internal network. If this instance is also
+// exposed publicly (e.g. behind a reverse proxy for the portal), block those
+// paths unless the request comes from a trusted internal address.
+//
+// Set DUO_API_TRUSTED_PROXIES to a comma-separated list of CIDRs or IPs that
+// are allowed to reach the Duo API (e.g. the Docker bridge subnet or the
+// reverse proxy's internal address). Empty = allow all (single-instance or
+// fully-internal deployment).
+//
+// This must be mounted *before* duoRouter: the router matches and answers
+// /auth/v2/* itself, so a guard placed after it would never run.
+const trustedProxies = (process.env.DUO_API_TRUSTED_PROXIES ?? '')
+  .split(',')
+  .map((s) => s.trim())
+  .filter(Boolean);
+
+if (trustedProxies.length > 0) {
+  app.use(internalOnlyGuard(trustedProxies));
+  console.log(`Duo API restricted to trusted proxies: ${trustedProxies.join(', ')}`);
+}
+
 // Duo-compatible API (signed). Mounted at the root so Authelia's hostname
 // config maps directly onto this server.
 app.use(duoRouter({
@@ -132,44 +154,6 @@ app.use(portalRouter({
   enrollToken: cfg.enrollToken,
   vapidPublicKey: cfg.vapidPublicKey,
 }));
-
-// Defense in depth: the Duo API (/auth/v2/*, /tokens/v2/*) is only ever
-// called by Authelia over the internal network. If this instance is also
-// exposed publicly (e.g. behind a reverse proxy for the portal), block those
-// paths unless the request comes from a trusted internal address.
-//
-// Set DUO_API_TRUSTED_PROXIES to a comma-separated list of CIDRs or IPs that
-// are allowed to reach the Duo API (e.g. the Docker bridge subnet or the
-// reverse proxy's internal address). Empty = allow all (single-instance or
-// fully-internal deployment).
-const trustedProxies = (process.env.DUO_API_TRUSTED_PROXIES ?? '')
-  .split(',')
-  .map((s) => s.trim())
-  .filter(Boolean);
-
-if (trustedProxies.length > 0) {
-  const duoApiPrefixes = ['/auth/v2/', '/tokens/v2/'];
-  app.use((req: Request, res: Response, next: NextFunction) => {
-    if (!duoApiPrefixes.some((p) => req.path.startsWith(p))) {
-      next();
-      return;
-    }
-    // When behind a trusted reverse proxy, the original client is the first
-    // X-Forwarded-For entry; the proxy itself is the socket peer. When
-    // Authelia connects directly, the socket peer is the only source.
-    const fwd = req.header('x-forwarded-for');
-    const candidates = [
-      req.socket.remoteAddress ?? '',
-      ...(fwd ? fwd.split(',').map((s) => s.trim()) : []),
-    ];
-    if (!candidates.some((c) => isTrusted(c, trustedProxies))) {
-      res.status(403).json({ stat: 'FAIL', code: 40300, message: 'Duo API is internal-only', response: {} });
-      return;
-    }
-    next();
-  });
-  console.log(`Duo API restricted to trusted proxies: ${trustedProxies.join(', ')}`);
-}
 
 const server = cfg.tlsCert && cfg.tlsKey
   ? await import('node:https').then(({ default: https }) =>
