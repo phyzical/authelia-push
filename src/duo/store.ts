@@ -14,6 +14,27 @@ export interface DeviceRecord {
   secretHash?: string;
 }
 
+export const DEFAULT_DEVICE_MAX_AGE_DAYS = 30;
+
+/**
+ * Whether a device record has outlived DEVICE_MAX_AGE_DAYS since enrollment.
+ * Devices with an unparseable createdAt are treated as expired so a corrupt
+ * record cannot linger forever.
+ */
+export function isDeviceExpired(rec: Pick<DeviceRecord, 'createdAt'>, maxAgeDays: number, now = Date.now()): boolean {
+  const created = Date.parse(rec.createdAt);
+  if (Number.isNaN(created)) return true;
+  return now - created > maxAgeDays * 24 * 60 * 60 * 1000;
+}
+
+/** Millisecond timestamp at which a device expires, or null if it never does. */
+export function deviceExpiresAt(rec: Pick<DeviceRecord, 'createdAt'>, maxAgeDays: number): number | null {
+  if (maxAgeDays <= 0) return null;
+  const created = Date.parse(rec.createdAt);
+  if (Number.isNaN(created)) return null;
+  return created + maxAgeDays * 24 * 60 * 60 * 1000;
+}
+
 export interface PushSubscriptionRecord {
   username: string;
   device: string;
@@ -68,6 +89,23 @@ export class Store {
 
   findDevice(deviceId: string): DeviceRecord | undefined {
     return this.data.devices.find((d) => d.device === deviceId);
+  }
+
+  /**
+   * Remove every device older than maxAgeDays (0 disables expiry). Returns
+   * the removed device ids so callers can log them.
+   */
+  purgeExpired(maxAgeDays: number, now = Date.now()): string[] {
+    if (maxAgeDays <= 0) return [];
+    const expired = this.data.devices
+      .filter((d) => isDeviceExpired(d, maxAgeDays, now))
+      .map((d) => d.device);
+    if (expired.length === 0) return [];
+    const expiredSet = new Set(expired);
+    this.data.devices = this.data.devices.filter((d) => !expiredSet.has(d.device));
+    this.data.subscriptions = this.data.subscriptions.filter((s) => !expiredSet.has(s.device));
+    this.persist();
+    return expired;
   }
 
   /**

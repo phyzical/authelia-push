@@ -14,6 +14,7 @@ import {
   TX_TTL_MS,
 } from './transactions.js';
 import type { Store } from './store.js';
+import { isDeviceExpired } from './store.js';
 import { sendApprovalPush } from '../push/push.js';
 
 const TX_POLL_MS = 500;
@@ -35,6 +36,8 @@ export interface DuoShimOptions {
   secretKey: string;
   hostname: string; // the hostname Authelia is configured to call (must match signed host)
   store: Store;
+  // Devices older than this many days are treated as expired (0 disables).
+  deviceMaxAgeDays: number;
 }
 
 /**
@@ -148,7 +151,10 @@ export function duoRouter(opts: DuoShimOptions): Router {
       });
       return;
     }
-    const devices = opts.store.listDevices(username);
+    // Expired devices are hidden from the picker and force re-enrollment.
+    const devices = opts.deviceMaxAgeDays > 0
+      ? opts.store.listDevices(username).filter((d) => !isDeviceExpired(d, opts.deviceMaxAgeDays))
+      : opts.store.listDevices(username);
     if (devices.length === 0) {
       // result must be 'enroll' (not 'auth' with an empty device list): Authelia
       // only forwards enroll_portal_url to the login portal on the 'enroll'
@@ -204,6 +210,13 @@ export function duoRouter(opts: DuoShimOptions): Router {
       res.json({
         stat: 'FAIL', code: 40004, message: 'Unknown device',
         message_detail: 'Device is not enrolled for this user', response: {},
+      });
+      return;
+    }
+    if (opts.deviceMaxAgeDays > 0 && isDeviceExpired(rec, opts.deviceMaxAgeDays)) {
+      res.json({
+        stat: 'FAIL', code: 40004, message: 'Device expired',
+        message_detail: 'This device has expired; re-enroll it in the authelia-push portal.', response: {},
       });
       return;
     }

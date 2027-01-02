@@ -45,6 +45,8 @@ function loadConfig() {
     dataFile: env('DATA_FILE', join(root, 'data', 'store.json')),
     tlsCert: env('TLS_CERT', ''),
     tlsKey: env('TLS_KEY', ''),
+    // Enrolled devices expire this many days after enrollment (0 disables).
+    deviceMaxAgeDays: envNum('DEVICE_MAX_AGE_DAYS', 30),
   };
 
   // GENERATE_SECRETS=true: fill in any missing secrets with freshly generated
@@ -112,6 +114,14 @@ initPush({
 });
 
 const store = new Store(cfg.dataFile);
+
+if (cfg.deviceMaxAgeDays > 0) {
+  const purged = store.purgeExpired(cfg.deviceMaxAgeDays);
+  if (purged.length > 0) {
+    console.log(`Removed ${purged.length} expired device(s) (older than ${cfg.deviceMaxAgeDays} days): ${purged.join(', ')}`);
+  }
+}
+
 const app = express();
 
 app.use(express.json({ limit: '64kb' }));
@@ -145,6 +155,7 @@ app.use(duoRouter({
   secretKey: cfg.secretKey,
   hostname: cfg.duoHostname,
   store,
+  deviceMaxAgeDays: cfg.deviceMaxAgeDays,
 }));
 
 // Enrollment / approval portal + static assets.
@@ -153,6 +164,7 @@ app.use(portalRouter({
   store,
   enrollToken: cfg.enrollToken,
   vapidPublicKey: cfg.vapidPublicKey,
+  deviceMaxAgeDays: cfg.deviceMaxAgeDays,
 }));
 
 const server = cfg.tlsCert && cfg.tlsKey

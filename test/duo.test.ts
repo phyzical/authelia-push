@@ -31,8 +31,8 @@ function makeApp() {
   const store = new Store(join(dir, 'store.json'));
   const app = express();
   app.use(express.json());
-  app.use(duoRouter({ integrationKey: IKEY, secretKey: SKEY, hostname: HOST, store }));
-  app.use(portalRouter({ store, enrollToken: 'tok', vapidPublicKey: 'pub' }));
+  app.use(duoRouter({ integrationKey: IKEY, secretKey: SKEY, hostname: HOST, store, deviceMaxAgeDays: 0 }));
+  app.use(portalRouter({ store, enrollToken: 'tok', vapidPublicKey: 'pub', deviceMaxAgeDays: 0 }));
   return { app, store, dir };
 }
 
@@ -614,8 +614,8 @@ function makeGuardedApp(trusted: string[]) {
   const app = express();
   app.use(express.json());
   if (trusted.length > 0) app.use(internalOnlyGuard(trusted));
-  app.use(duoRouter({ integrationKey: IKEY, secretKey: SKEY, hostname: HOST, store }));
-  app.use(portalRouter({ store, enrollToken: 'tok', vapidPublicKey: 'pub' }));
+  app.use(duoRouter({ integrationKey: IKEY, secretKey: SKEY, hostname: HOST, store, deviceMaxAgeDays: 0 }));
+  app.use(portalRouter({ store, enrollToken: 'tok', vapidPublicKey: 'pub', deviceMaxAgeDays: 0 }));
   return { app, dir };
 }
 
@@ -676,4 +676,79 @@ test('vapid keys can be generated', async () => {
   const keys = webpush.generateVAPIDKeys();
   assert.ok(keys.publicKey.length > 40);
   assert.ok(keys.privateKey.length > 40);
+});
+test('expired devices are hidden from preauth and rejected by auth', async (t) => {
+  t.mock.method(console, 'info', () => {});
+  const dir = mkdtempSync(join(tmpdir(), 'duoshim-expiry-'));
+  const store = new Store(join(dir, 'store.json'));
+  const app = express();
+  app.use(express.json());
+  app.use(duoRouter({ integrationKey: IKEY, secretKey: SKEY, hostname: HOST, store, deviceMaxAgeDays: 30 }));
+  app.use(portalRouter({ store, enrollToken: 'tok', vapidPublicKey: 'pub', deviceMaxAgeDays: 30 }));
+  const { record: fresh } = store.addDevice('alice', 'Fresh', 'webpush', {
+    endpoint: 'https://push.example/fresh',
+    keys: { p256dh: 'a', auth: 'b' },
+  });
+  const { record: stale } = store.addDevice('alice', 'Stale', 'webpush', {
+    endpoint: 'https://push.example/stale',
+    keys: { p256dh: 'a', auth: 'b' },
+  });
+  // Backdate the stale device beyond the 30-day window.
+  const rec = store.findDevice(stale.device)!;
+  rec.createdAt = new Date(Date.now() - 31 * 24 * 60 * 60 * 1000).toISOString();
+
+  const server = app.listen(0);
+  const port = (server.address() as any).port;
+  try {
+    const params = { username: 'alice' };
+    const res = await fetch(`http://127.0.0.1:${port}/auth/v2/preauth`, {
+      method: 'POST',
+      headers: duoHeaders('POST', '/auth/v2/preauth', params, 'nonce-expiry-1'),
+      body: new URLSearchParams(params).toString(),
+    });
+    const body = await res.json();
+    assert.equal(body.response.result, 'auth');
+    assert.deepEqual(body.response.devices.map((d: { device: string }) => d.device), [fresh.device]);
+
+    setSender(async () => true);
+    const authParams = { username: 'alice', device: stale.device, ipaddr: '9.9.9.9' };
+    const authRes = await fetch(`http://127.0.0.1:${port}/auth/v2/auth`, {
+      method: 'POST',
+      headers: duoHeaders('POST', '/auth/v2/auth', authParams, 'nonce-expiry-2'),
+      body: new URLSearchParams(authParams).toString(),
+    });
+    const authBody = await authRes.json();
+    assert.equal(authBody.stat, 'FAIL');
+    assert.match(authBody.message_detail, /expired/i);
+  } finally {
+    setSender(null);
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('purgeExpired removes devices and subscriptions older than the max age', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'duoshim-purge-'));
+  const store = new Store(join(dir, 'store.json'));
+  const { record: fresh } = store.addDevice('alice', 'Fresh', 'webpush', {
+    endpoint: 'https://push.example/fresh',
+    keys: { p256dh: 'a', auth: 'b' },
+  });
+  const { record: stale } = store.addDevice('bob', 'Stale', 'webpush', {
+    endpoint: 'https://push.example/stale',
+    keys: { p256dh: 'a', auth: 'b' },
+  });
+  store.findDevice(stale.device)!.createdAt = new Date(Date.now() - 31 * 24 * 60 * 60 * 1000).toISOString();
+
+  const purged = store.purgeExpired(30);
+  assert.deepEqual(purged, [stale.device]);
+  assert.equal(store.findDevice(stale.device), undefined);
+  assert.equal(store.getSubscription(stale.device), undefined);
+  assert.ok(store.findDevice(fresh.device));
+
+  // 0 disables expiry entirely.
+  store.findDevice(fresh.device)!.createdAt = new Date(Date.now() - 400 * 24 * 60 * 60 * 1000).toISOString();
+  assert.deepEqual(store.purgeExpired(0), []);
+  assert.ok(store.findDevice(fresh.device));
+  rmSync(dir, { recursive: true, force: true });
 });

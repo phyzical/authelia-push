@@ -170,13 +170,21 @@ async function loadDevices() {
       return;
     }
     el.innerHTML = data.devices
-      .map(
-        (d) => `<div class="card"><strong>${escapeHtml(d.name)}</strong>${d.device === device ? ' (this device)' : ''}<br>
-          <span class="muted">${escapeHtml(d.device)} · enrolled ${new Date(d.createdAt).toLocaleString()}</span><br>
+      .map((d) => {
+        const expires = d.expiresAt ? new Date(d.expiresAt) : null;
+        const daysLeft = expires ? Math.ceil((expires.getTime() - Date.now()) / 86400000) : null;
+        let expiryNote = '';
+        if (d.expired) {
+          expiryNote = '<br><span class="muted">Expired — re-enroll to use this device.</span>';
+        } else if (daysLeft !== null && daysLeft <= 7) {
+          expiryNote = `<br><span class="muted">Expires in ${daysLeft} day(s).</span>`;
+        }
+        return `<div class="card"><strong>${escapeHtml(d.name)}</strong>${d.device === device ? ' (this device)' : ''}<br>
+          <span class="muted">${escapeHtml(d.device)} · enrolled ${new Date(d.createdAt).toLocaleString()}</span>${expiryNote}<br>
           <input class="rename-input" id="rename-${escapeHtml(d.device)}" value="${escapeHtml(d.name)}" maxlength="64">
           <button onclick="renameDevice('${escapeHtml(d.device)}')">Rename</button>
-          ${d.device === device ? '' : `<button class="deny" onclick="deleteDevice('${escapeHtml(d.device)}')">Remove</button>`}</div>`,
-      )
+          ${d.device === device ? '' : `<button class="deny" onclick="deleteDevice('${escapeHtml(d.device)}')">Remove</button>`}</div>`;
+      })
       .join('');
   } catch (err) {
     el.textContent = String(err.message || err);

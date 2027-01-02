@@ -285,7 +285,7 @@ test('the portal HTML is never cached and references versioned assets', async ()
   const dir = mkdtempSync(join(tmpdir(), 'duoshim-cache-'));
   const store = new Store(join(dir, 'store.json'));
   const app = express();
-  app.use(portalRouter({ store, enrollToken: 'tok', vapidPublicKey: 'pub' }));
+  app.use(portalRouter({ store, enrollToken: 'tok', vapidPublicKey: 'pub', deviceMaxAgeDays: 0 }));
   const server = app.listen(0);
   const port = (server.address() as any).port;
   try {
@@ -359,4 +359,47 @@ test('the service worker URL carries the cache-busting token', async () => {
   assert.equal(swUrlFor(undefined, true), '/sw.js?v=LISTED');
   // Without a token the plain URL is used, so enrollment still works.
   assert.equal(swUrlFor(undefined, false), '/sw.js');
+});
+
+test('an expired device cannot approve and the device list reports expiry', async () => {
+  const { Store } = await import('../src/duo/store.js');
+  const { createTransaction, listPendingTransactions } = await import('../src/duo/transactions.js');
+  const { mkdtempSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+
+  const { portalRouter } = await import('../src/portal/portal.js');
+  const dir = mkdtempSync(join(tmpdir(), 'duoshim-expiry-'));
+  const store = new Store(join(dir, 'store.json'));
+  const app = express();
+  app.use(express.json());
+  app.use(portalRouter({ store, enrollToken: 'tok', vapidPublicKey: 'pub', deviceMaxAgeDays: 30 }));
+  const { record: dev, secret } = store.addDevice('alice', 'Phone', 'webpush', {
+    endpoint: 'https://push.example/x',
+    keys: { p256dh: 'a', auth: 'b' },
+  });
+  store.findDevice(dev.device)!.createdAt = new Date(Date.now() - 31 * 24 * 60 * 60 * 1000).toISOString();
+  const tx = createTransaction('alice', dev.device, 'Phone', '9.9.9.9');
+
+  const server = app.listen(0);
+  const port = (server.address() as any).port;
+  try {
+    const res = await fetch(`http://127.0.0.1:${port}/api/decide`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ txid: tx.txid, approve: true, device: dev.device, secret }),
+    });
+    assert.equal(res.status, 403);
+    assert.match((await res.json()).error, /expired/i);
+    assert.equal(listPendingTransactions().find((t) => t.txid === tx.txid)?.status, 'pushed');
+
+    const list = await fetch(`http://127.0.0.1:${port}/api/devices?username=alice&device=${dev.device}&secret=${encodeURIComponent(secret)}`);
+    const body = await list.json();
+    assert.equal(body.deviceMaxAgeDays, 30);
+    assert.equal(body.devices[0].expired, true);
+    assert.ok(typeof body.devices[0].expiresAt === 'number');
+  } finally {
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

@@ -2,6 +2,7 @@ import { Router, type Request, type Response } from 'express';
 import { randomBytes } from 'node:crypto';
 import { assetUrl } from './assets.js';
 import type { Store } from '../duo/store.js';
+import { deviceExpiresAt, isDeviceExpired } from '../duo/store.js';
 import {
   listPendingTransactions,
   resolveTransaction,
@@ -22,6 +23,9 @@ export interface PortalOptions {
   store: Store;
   enrollToken: string;
   vapidPublicKey: string;
+  // Devices older than this many days are expired (0 disables). Expired
+  // devices are removed from the store on startup and refused everywhere.
+  deviceMaxAgeDays: number;
 }
 
 const APPROVE_WINDOW_MS = 2 * 60 * 1000;
@@ -32,6 +36,14 @@ export function portalRouter(opts: PortalOptions): Router {
   router.get('/api/config', (_req: Request, res: Response) => {
     res.json({ vapidPublicKey: opts.vapidPublicKey });
   });
+
+  // Expired devices are refused everywhere: they cannot approve, rename, or
+  // manage other devices.
+  const deviceExpired = (deviceId: string): boolean => {
+    if (opts.deviceMaxAgeDays <= 0) return false;
+    const rec = opts.store.findDevice(deviceId);
+    return !!rec && isDeviceExpired(rec, opts.deviceMaxAgeDays);
+  };
 
   // The HTML carries the ?v= asset URLs, so it must never be cached: a cached
   // page would keep pointing at the previous deploy's asset URLs and defeat
@@ -140,19 +152,25 @@ export function portalRouter(opts: PortalOptions): Router {
         return;
       }
     } else {
-      const candidates = opts.store.listDevices(username);
+      // Expired devices cannot authenticate management requests.
+      const candidates = opts.store.listDevices(username).filter(
+        (d) => opts.deviceMaxAgeDays <= 0 || !isDeviceExpired(d, opts.deviceMaxAgeDays),
+      );
       if (!candidates.some((d) => opts.store.verifyDeviceSecret(d.device, secret))) {
         res.status(403).json({ error: 'invalid device secret' });
         return;
       }
     }
     res.json({
+      deviceMaxAgeDays: opts.deviceMaxAgeDays,
       devices: opts.store.listDevices(username).map((d) => ({
         device: d.device,
         name: d.name,
         platform: d.platform,
         createdAt: d.createdAt,
         lastUsedAt: d.lastUsedAt,
+        expiresAt: deviceExpiresAt(d, opts.deviceMaxAgeDays),
+        expired: opts.deviceMaxAgeDays > 0 && isDeviceExpired(d, opts.deviceMaxAgeDays),
       })),
     });
   });
@@ -168,6 +186,10 @@ export function portalRouter(opts: PortalOptions): Router {
     }
     if (!opts.store.verifyDeviceSecret(deviceId, String(secret))) {
       res.status(403).json({ error: 'invalid device secret' });
+      return;
+    }
+    if (deviceExpired(deviceId)) {
+      res.status(403).json({ error: 'device expired; re-enroll to manage it' });
       return;
     }
     const trimmed = typeof name === 'string' ? name.trim() : '';
@@ -205,6 +227,12 @@ export function portalRouter(opts: PortalOptions): Router {
     }
     if (!requester || requester.username !== target.username) {
       res.status(403).json({ error: 'device belongs to another user' });
+      return;
+    }
+    // An expired device may still be removed (cleanup), but cannot revoke
+    // other devices.
+    if (deviceExpired(requesterId) && requesterId !== deviceId) {
+      res.status(403).json({ error: 'device expired; re-enroll to manage other devices' });
       return;
     }
     const ok = opts.store.removeDevice(deviceId);
@@ -267,6 +295,10 @@ export function portalRouter(opts: PortalOptions): Router {
     }
     if (!opts.store.verifyDeviceSecret(device, String(secret))) {
       reject(403, 'invalid device secret');
+      return;
+    }
+    if (deviceExpired(String(device))) {
+      reject(403, 'device expired; re-enroll to approve logins');
       return;
     }
     if (Date.now() - tx.createdAt > APPROVE_WINDOW_MS) {

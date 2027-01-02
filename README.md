@@ -19,6 +19,8 @@ as a PWA) and receive Approve/Deny notifications when they try to log in.
   `PossibleMethods = [Push]`.
 - The JSON-file store suits a handful of users; use SQLite/Postgres at scale.
 - Transactions are in-memory; a restart drops pending approvals.
+- Enrolled devices expire `DEVICE_MAX_AGE_DAYS` (default 30) after enrollment
+  and must be re-enrolled; set it to `0` to disable expiry.
 - Enrollment codes are minted with `ENROLL_TOKEN` by an operator, a script,
   or the enroll page. For automated enrollment, wire `/api/enroll-code` into
   your provisioning flow or put the portal behind your IdP.
@@ -163,6 +165,8 @@ DUO_API_TRUSTED_PROXIES=172.16.0.0/12,127.0.0.1
 
 # Optional
 # DATA_FILE=./data/store.json      # where enrolled devices are persisted
+# DEVICE_MAX_AGE_DAYS=30           # expire devices this many days after
+#                                  # enrollment; 0 disables expiry
 # TLS_CERT=/path/to/cert.pem       # serve HTTPS directly instead of via proxy
 # TLS_KEY=/path/to/key.pem
 # CONFIG_FILE=./config.json        # where GENERATE_SECRETS persists secrets
@@ -265,7 +269,9 @@ certificate Authelia trusts:
 Devices can be renamed later from the enroll page ("My devices"). All of a
 username's devices can be managed from any browser: enter the username and
 any enrolled device's secret in the "Device secret" field and press Load. On
-the device you enrolled with, this happens automatically.
+the device you enrolled with, this happens automatically. The device list
+shows when each device expires; devices within 7 days of expiry show a
+warning, and expired devices must be re-enrolled.
 
 On Android the notification arrives as a system notification with
 Approve/Deny actions. On iOS the site must be added to the Home Screen
