@@ -33,7 +33,7 @@ self.addEventListener('push', (event) => {
       { action: 'deny', title: 'Deny' },
     ],
     requireInteraction: true,
-    tag: payload.txid || 'duo-shim',
+    tag: payload.txid || 'authelia-push',
   };
 
   event.waitUntil(self.registration.showNotification(title, options));

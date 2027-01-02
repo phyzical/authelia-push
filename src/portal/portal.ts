@@ -43,8 +43,8 @@ export function portalRouter(opts: PortalOptions): Router {
   };
 
   router.get('/', noCache, (_req: Request, res: Response) => {
-    res.type('html').send(page('duo-shim', `
-      <h1>duo-shim</h1>
+    res.type('html').send(page('authelia-push', `
+      <h1>authelia-push</h1>
       <p>Self-hosted push notifications for Authelia (Duo-compatible API).</p>
       <ul>
         <li><a href="/enroll">Enroll a device</a> (requires an enrollment code)</li>
@@ -287,7 +287,7 @@ function page(title: string, body: string): string {
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>${title} · duo-shim</title>
+  <title>${title} · authelia-push</title>
   <style>
     /* Palette mirrors Authelia's default portal theme (light + dark). */
     :root {

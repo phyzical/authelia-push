@@ -35,7 +35,7 @@ function loadConfig() {
     port: envNum('PORT', 8200),
     // Hostname Authelia will be told to call. Must match the Host header
     // Authelia sends, because it is part of the signed canonical string.
-    duoHostname: env('DUO_HOSTNAME', 'duo-shim.local'),
+    duoHostname: env('DUO_HOSTNAME', 'authelia-push.local'),
     integrationKey: env('DUO_INTEGRATION_KEY', ''),
     secretKey: env('DUO_SECRET_KEY', ''),
     enrollToken: env('ENROLL_TOKEN', ''),
@@ -164,5 +164,5 @@ const server = cfg.tlsCert && cfg.tlsKey
   : app;
 
 server.listen(cfg.port, () => {
-  console.log(`duo-shim listening on port ${cfg.port} (duo hostname: ${cfg.duoHostname})`);
+  console.log(`authelia-push listening on port ${cfg.port} (duo hostname: ${cfg.duoHostname})`);
 });

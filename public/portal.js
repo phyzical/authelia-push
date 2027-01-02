@@ -1,4 +1,4 @@
-// Enrollment + approval logic for the duo-shim portal.
+// Enrollment + approval logic for the authelia-push portal.
 const $ = (id) => document.getElementById(id);
 
 // The enroll URL may carry ?username= and ?code= (Authelia's enroll link and

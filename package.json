@@ -1,5 +1,5 @@
 {
-  "name": "duo-shim",
+  "name": "authelia-push",
   "version": "0.1.0",
   "description": "Duo-compatible API shim so Authelia can send mobile push notifications through a self-hosted app instead of Duo",
   "type": "module",

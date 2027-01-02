@@ -158,7 +158,7 @@ export function duoRouter(opts: DuoShimOptions): Router {
         message: 'No enrolled devices',
         response: {
           result: 'enroll',
-          status_msg: 'No enrolled devices; enroll one in the duo-shim portal.',
+          status_msg: 'No enrolled devices; enroll one in the authelia-push portal.',
           devices: [],
           enroll_portal_url: `${portalBase(req)}/enroll?username=${encodeURIComponent(username)}`,
           expiration: Math.floor(Date.now() / 1000) + 300,
@@ -243,7 +243,7 @@ export function duoRouter(opts: DuoShimOptions): Router {
         res.json({
           stat: 'FAIL', code: 40004,
           message: 'Push subscription expired',
-          message_detail: 'Re-enroll the device in the duo-shim portal.', response: {},
+          message_detail: 'Re-enroll the device in the authelia-push portal.', response: {},
         });
         return;
       }
