@@ -344,6 +344,12 @@ test('enroll requires a valid enrollment code and issues a per-device secret', a
       400,
     );
 
+    // Minting a code requires a username.
+    assert.equal(
+      (await post('/api/enroll-code', { token: 'tok' })).status,
+      400,
+    );
+
     // Mint a code (requires the enrollment token).
     const codeRes = await post('/api/enroll-code', { username: 'alice', token: 'tok' });
     assert.equal(codeRes.status, 200);
