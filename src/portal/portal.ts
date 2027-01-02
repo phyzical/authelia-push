@@ -260,14 +260,83 @@ function page(title: string, body: string): string {
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>${title} · duo-shim</title>
   <style>
-    body { font-family: system-ui, sans-serif; max-width: 480px; margin: 2rem auto; padding: 0 1rem; }
-    h1 { font-size: 1.4rem; }
-    input, button { font-size: 1rem; padding: .5rem; margin: .25rem 0; width: 100%; box-sizing: border-box; }
+    /* Palette mirrors Authelia's default portal theme (light + dark). */
+    :root {
+      color-scheme: light dark;
+      --background: oklch(1 0 0);
+      --foreground: oklch(0.248 0 0);
+      --card: oklch(1 0 0);
+      --primary: oklch(0.5645 0.1633 253.2706);
+      --primary-foreground: oklch(1 0 0);
+      --muted: oklch(0.97 0 0);
+      --muted-foreground: oklch(0.446 0 0);
+      --destructive: oklch(0.643 0.215 28.806);
+      --destructive-foreground: oklch(1 0 0);
+      --success: oklch(0.673 0.162 144.208);
+      --border: oklch(0.908 0 0);
+      --input: oklch(0.908 0 0);
+      --ring: oklch(0.5645 0.1633 253.2706);
+      --radius: 0.5rem;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --background: oklch(0.311 0 0);
+        --foreground: oklch(1 0 0);
+        --card: oklch(0.38 0 0);
+        --muted: oklch(0.38 0 0);
+        --muted-foreground: oklch(1 0 0 / 0.7);
+        --border: oklch(1 0 0 / 0.12);
+        --input: oklch(1 0 0 / 0.12);
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+      background: var(--background);
+      color: var(--foreground);
+      max-width: 480px;
+      margin: 2rem auto;
+      padding: 0 1rem;
+      line-height: 1.5;
+    }
+    h1 { font-size: 1.4rem; font-weight: 600; }
+    h2 { font-size: 1rem; }
+    a { color: var(--primary); }
+    label { display: block; margin-top: .75rem; font-size: .9rem; }
+    input {
+      font-size: 1rem;
+      padding: .5rem .75rem;
+      margin: .25rem 0;
+      width: 100%;
+      color: var(--foreground);
+      background: var(--background);
+      border: 1px solid var(--input);
+      border-radius: var(--radius);
+    }
+    input:focus { outline: 2px solid var(--ring); outline-offset: 1px; }
+    button {
+      font-size: 1rem;
+      padding: .5rem .75rem;
+      margin: .5rem 0 .25rem;
+      width: 100%;
+      background: var(--primary);
+      color: var(--primary-foreground);
+      border: 0;
+      border-radius: var(--radius);
+      cursor: pointer;
+    }
+    button:hover { filter: brightness(1.1); }
+    button:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
     .rename-input { width: auto; }
-    button { background: #2563eb; color: #fff; border: 0; border-radius: 6px; cursor: pointer; }
-    .deny { background: #dc2626; }
-    .card { border: 1px solid #ddd; border-radius: 8px; padding: 1rem; margin: .5rem 0; }
-    .muted { color: #666; font-size: .85rem; }
+    .deny { background: var(--destructive); color: var(--destructive-foreground); }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 1rem;
+      margin: 1rem 0;
+    }
+    .muted { color: var(--muted-foreground); font-size: .85rem; }
   </style>
 </head>
 <body>${body}
