@@ -72,7 +72,7 @@ for (const action of ['approve', 'deny']) {
   test(`notification ${action} works after a worker restart with no portal tabs`, async () => {
     const harness = workerHarness();
     await harness.start()('message', {
-      data: { type: 'duo-shim-credentials', device: 'DP1', secret: 'device-secret' },
+      data: { type: 'authelia-push-credentials', device: 'DP1', secret: 'device-secret' },
     });
 
     await harness.start()('notificationclick', { action, notification: notification() });
@@ -118,7 +118,7 @@ test('rejected or unresolved decisions produce a visible failure', async () => {
   const harness = workerHarness();
   const dispatch = harness.start();
   await dispatch('message', {
-    data: { type: 'duo-shim-credentials', device: 'DP1', secret: 'device-secret' },
+    data: { type: 'authelia-push-credentials', device: 'DP1', secret: 'device-secret' },
   });
   harness.setResponse(new Response('Forbidden', { status: 403 }));
   await dispatch('notificationclick', { action: 'approve', notification: notification() });

@@ -31,7 +31,7 @@ async function waitForDecision(txid: string, pollMs: number): Promise<'allowed' 
   return 'timeout';
 }
 
-export interface DuoShimOptions {
+export interface DuoRouterOptions {
   integrationKey: string;
   secretKey: string;
   hostname: string; // the hostname Authelia is configured to call (must match signed host)
@@ -45,7 +45,7 @@ export interface DuoShimOptions {
  * uses: /auth/v2/ping, /auth/v2/check, /auth/v2/preauth, /auth/v2/auth,
  * /auth/v2/log, plus /tokens/v2/mobile_device for self-enrollment.
  */
-export function duoRouter(opts: DuoShimOptions): Router {
+export function duoRouter(opts: DuoRouterOptions): Router {
   const router = Router();
   router.use(text({ type: 'application/x-www-form-urlencoded', limit: '64kb' }));
   // Preserve form bytes and repeated keys without re-reading portal JSON

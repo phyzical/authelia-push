@@ -9,8 +9,8 @@ self.addEventListener('activate', (event) => {
 
 // Cache Storage is private to this origin; this entry is never fetched from
 // the network. Unlike worker globals, it survives service worker restarts.
-const credentialsCache = 'duo-shim-credentials-v1';
-const credentialsKey = '/__duo-shim-device';
+const credentialsCache = 'authelia-push-credentials-v1';
+const credentialsKey = '/__authelia-push-device';
 
 self.addEventListener('push', (event) => {
   let payload = {};
@@ -42,9 +42,9 @@ self.addEventListener('push', (event) => {
 // The enrollment page hands the SW its per-device credentials so it can
 // authenticate approve/deny decisions from notification actions.
 self.addEventListener('message', (event) => {
-  if (event.data && event.data.type === 'duo-shim-credentials') {
-    self.__duoShimDevice = event.data.device;
-    self.__duoShimSecret = event.data.secret;
+  if (event.data && event.data.type === 'authelia-push-credentials') {
+    self.__autheliaPushDevice = event.data.device;
+    self.__autheliaPushSecret = event.data.secret;
     event.waitUntil(
       caches.open(credentialsCache).then((cache) =>
         cache.put(credentialsKey, new Response(JSON.stringify({
@@ -57,14 +57,14 @@ self.addEventListener('message', (event) => {
 });
 
 async function restoreCredentials() {
-  if (self.__duoShimDevice && self.__duoShimSecret) return true;
+  if (self.__autheliaPushDevice && self.__autheliaPushSecret) return true;
   const cache = await caches.open(credentialsCache);
   const response = await cache.match(credentialsKey);
   if (!response) return false;
   const { device, secret } = await response.json();
   if (!device || !secret) return false;
-  self.__duoShimDevice = device;
-  self.__duoShimSecret = secret;
+  self.__autheliaPushDevice = device;
+  self.__autheliaPushSecret = secret;
   return true;
 }
 
@@ -74,12 +74,12 @@ function requestCredentialsFromClient(timeoutMs = 2000) {
   return self.clients.matchAll({ includeUncontrolled: true }).then((clients) => {
     if (!clients.length) return false;
     for (const client of clients) {
-      client.postMessage({ type: 'duo-shim-credentials-request' });
+      client.postMessage({ type: 'authelia-push-credentials-request' });
     }
     return new Promise((resolve) => {
       const deadline = Date.now() + timeoutMs;
       const timer = setInterval(() => {
-        if (self.__duoShimDevice && self.__duoShimSecret) {
+        if (self.__autheliaPushDevice && self.__autheliaPushSecret) {
           clearInterval(timer);
           resolve(true);
         } else if (Date.now() > deadline) {
@@ -112,8 +112,8 @@ self.addEventListener('notificationclick', (event) => {
         body: JSON.stringify({
           txid,
           approve,
-          device: self.__duoShimDevice,
-          secret: self.__duoShimSecret,
+          device: self.__autheliaPushDevice,
+          secret: self.__autheliaPushSecret,
         }),
       });
       if (!response.ok) throw new Error(`Decision failed (HTTP ${response.status}). Open the portal and retry.`);

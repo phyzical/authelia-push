@@ -101,14 +101,14 @@ async function enroll() {
     if (!res.ok) throw new Error(data.error || 'Enrollment failed.');
 
     status.textContent = `Enrolled as ${data.device}. You can now approve Authelia logins from this device.`;
-    localStorage.setItem('duoshim-device', data.device);
-    localStorage.setItem('duoshim-username', username);
+    localStorage.setItem('authelia-push-device', data.device);
+    localStorage.setItem('authelia-push-username', username);
     // The per-device secret replaces the shared enrollment token for all
     // later operations (approve/deny, list, revoke).
-    localStorage.setItem('duoshim-secret', data.secret);
+    localStorage.setItem('authelia-push-secret', data.secret);
 
     // Give the service worker the secret so it can authenticate approve/deny.
-    if (reg.active) reg.active.postMessage({ type: 'duo-shim-credentials', device: data.device, secret: data.secret });
+    if (reg.active) reg.active.postMessage({ type: 'authelia-push-credentials', device: data.device, secret: data.secret });
     loadDevices();
   } catch (err) {
     status.textContent = String(err.message || err);
@@ -146,12 +146,12 @@ window.generateCode = generateCode;
 // device's own credentials; on a fresh browser the user can paste any
 // enrolled device's secret to manage the whole account.
 function currentSecret() {
-  return localStorage.getItem('duoshim-secret') || $('secret')?.value?.trim() || '';
+  return localStorage.getItem('authelia-push-secret') || $('secret')?.value?.trim() || '';
 }
 
 async function loadDevices() {
-  const username = $('username')?.value?.trim() || localStorage.getItem('duoshim-username');
-  const device = localStorage.getItem('duoshim-device');
+  const username = $('username')?.value?.trim() || localStorage.getItem('authelia-push-username');
+  const device = localStorage.getItem('authelia-push-device');
   const secret = currentSecret();
   const el = $('devices');
   if (!el) return;
@@ -215,7 +215,7 @@ async function renameDevice(targetDevice) {
 window.renameDevice = renameDevice;
 
 async function deleteDevice(targetDevice) {
-  const device = localStorage.getItem('duoshim-device');
+  const device = localStorage.getItem('authelia-push-device');
   const secret = currentSecret();
   const status = $('device-status');
   status.textContent = '';
@@ -272,8 +272,8 @@ async function pollPending() {
 }
 
 async function decide(txid, approve) {
-  const device = localStorage.getItem('duoshim-device');
-  const secret = localStorage.getItem('duoshim-secret');
+  const device = localStorage.getItem('authelia-push-device');
+  const secret = localStorage.getItem('authelia-push-secret');
   try {
     const res = await fetch('/api/decide', {
       method: 'POST',
@@ -295,14 +295,14 @@ window.decide = decide;
 // notification approve/deny decision).
 if ('serviceWorker' in navigator) {
   const syncCredentials = (worker) => {
-    const device = localStorage.getItem('duoshim-device');
-    const secret = localStorage.getItem('duoshim-secret');
+    const device = localStorage.getItem('authelia-push-device');
+    const secret = localStorage.getItem('authelia-push-secret');
     if (device && secret && worker) {
-      worker.postMessage({ type: 'duo-shim-credentials', device, secret });
+      worker.postMessage({ type: 'authelia-push-credentials', device, secret });
     }
   };
   navigator.serviceWorker.addEventListener('message', (event) => {
-    if (event.data && event.data.type === 'duo-shim-credentials-request') {
+    if (event.data && event.data.type === 'authelia-push-credentials-request') {
       syncCredentials(event.source);
     }
   });

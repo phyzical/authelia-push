@@ -15,7 +15,7 @@ import { join } from 'node:path';
 
 const IKEY = 'IKEYTEST123456';
 const SKEY = 'secretkey1234567890';
-const HOST = 'duo-shim.test';
+const HOST = 'authelia-push.test';
 
 function duoHeaders(method: string, path: string, params: Record<string, string>, nonce: string) {
   const date = new Date().toUTCString();
@@ -27,7 +27,7 @@ function duoHeaders(method: string, path: string, params: Record<string, string>
 }
 
 function makeApp() {
-  const dir = mkdtempSync(join(tmpdir(), 'duoshim-'));
+  const dir = mkdtempSync(join(tmpdir(), 'authelia-push-'));
   const store = new Store(join(dir, 'store.json'));
   const app = express();
   app.use(express.json());
@@ -609,7 +609,7 @@ test('isTrusted matches IPs and CIDRs', async () => {
 // A guard registered after the router never runs, so these tests build the
 // middleware stack in the same order server.ts does.
 function makeGuardedApp(trusted: string[]) {
-  const dir = mkdtempSync(join(tmpdir(), 'duoshim-guard-'));
+  const dir = mkdtempSync(join(tmpdir(), 'authelia-push-guard-'));
   const store = new Store(join(dir, 'store.json'));
   const app = express();
   app.use(express.json());
@@ -679,7 +679,7 @@ test('vapid keys can be generated', async () => {
 });
 test('expired devices are hidden from preauth and rejected by auth', async (t) => {
   t.mock.method(console, 'info', () => {});
-  const dir = mkdtempSync(join(tmpdir(), 'duoshim-expiry-'));
+  const dir = mkdtempSync(join(tmpdir(), 'authelia-push-expiry-'));
   const store = new Store(join(dir, 'store.json'));
   const app = express();
   app.use(express.json());
@@ -728,7 +728,7 @@ test('expired devices are hidden from preauth and rejected by auth', async (t) =
 });
 
 test('purgeExpired removes devices and subscriptions older than the max age', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'duoshim-purge-'));
+  const dir = mkdtempSync(join(tmpdir(), 'authelia-push-purge-'));
   const store = new Store(join(dir, 'store.json'));
   const { record: fresh } = store.addDevice('alice', 'Fresh', 'webpush', {
     endpoint: 'https://push.example/fresh',

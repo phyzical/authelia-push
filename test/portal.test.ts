@@ -15,9 +15,9 @@ function portalHarness(
   },
 ) {
   const storage = new Map(opts?.storage ?? [
-    ['duoshim-device', 'DP-CURRENT'],
-    ['duoshim-secret', 'current-secret'],
-    ['duoshim-username', 'alice'],
+    ['authelia-push-device', 'DP-CURRENT'],
+    ['authelia-push-secret', 'current-secret'],
+    ['authelia-push-username', 'alice'],
   ]);
   const elements = new Map<string, { textContent: string; innerHTML: string; value?: string }>(
     Object.entries(opts?.extraElements ?? {}),
@@ -111,7 +111,7 @@ test('portal removal sends the current device credentials and refreshes the list
   assert.match(portal.devices.innerHTML, /DP-CURRENT/);
   assert.doesNotMatch(portal.devices.innerHTML, /DP-OLD/);
   assert.equal(portal.status.textContent, '');
-  assert.equal(portal.storage.get('duoshim-secret'), 'current-secret');
+  assert.equal(portal.storage.get('authelia-push-secret'), 'current-secret');
 });
 
 for (const failure of ['rejected', 'unresolved', 'network']) {
@@ -127,8 +127,8 @@ for (const failure of ['rejected', 'unresolved', 'network']) {
     const initCount = requests;
     await portal.remove('DP-OLD');
     assert.equal(requests, initCount + 1);
-    assert.equal(portal.storage.get('duoshim-device'), 'DP-CURRENT');
-    assert.equal(portal.storage.get('duoshim-secret'), 'current-secret');
+    assert.equal(portal.storage.get('authelia-push-device'), 'DP-CURRENT');
+    assert.equal(portal.storage.get('authelia-push-secret'), 'current-secret');
     assert.equal(portal.devices.innerHTML, 'Original device list');
     assert.match(portal.status.textContent, /invalid device secret|not removed|Network unavailable/);
   });
@@ -149,7 +149,7 @@ test('a fresh browser can manage all devices with a pasted secret', async () => 
   // Load button element must exist before the script runs so it can bind.
   const portal = portalHarness(respond, {
     storage: [
-      ['duoshim-username', 'alice'],
+      ['authelia-push-username', 'alice'],
       ['secret-input', 'pasted-secret'],
     ],
     extraElements: {
@@ -194,7 +194,7 @@ test('the enroll page can mint an enrollment code with the shared token', async 
     return Response.json({ devices: [] });
   };
   const portal = portalHarness(respond, {
-    storage: [['duoshim-username', 'alice']],
+    storage: [['authelia-push-username', 'alice']],
     extraElements: {
       username: { textContent: '', innerHTML: '', value: 'alice' },
       'enroll-token': { textContent: '', innerHTML: '', value: 'the-token' },
@@ -225,7 +225,7 @@ test('the enroll page can mint an enrollment code with the shared token', async 
 
 test('a rejected enrollment token is reported without filling the code', async () => {
   const portal = portalHarness(async () => Response.json({ error: 'invalid enrollment token' }, { status: 403 }), {
-    storage: [['duoshim-username', 'alice']],
+    storage: [['authelia-push-username', 'alice']],
     extraElements: {
       username: { textContent: '', innerHTML: '', value: 'alice' },
       'enroll-token': { textContent: '', innerHTML: '', value: 'wrong-token' },
@@ -282,7 +282,7 @@ test('the portal HTML is never cached and references versioned assets', async ()
   const { tmpdir } = await import('node:os');
   const { join } = await import('node:path');
 
-  const dir = mkdtempSync(join(tmpdir(), 'duoshim-cache-'));
+  const dir = mkdtempSync(join(tmpdir(), 'authelia-push-cache-'));
   const store = new Store(join(dir, 'store.json'));
   const app = express();
   app.use(portalRouter({ store, enrollToken: 'tok', vapidPublicKey: 'pub', deviceMaxAgeDays: 0 }));
@@ -369,7 +369,7 @@ test('an expired device cannot approve and the device list reports expiry', asyn
   const { join } = await import('node:path');
 
   const { portalRouter } = await import('../src/portal/portal.js');
-  const dir = mkdtempSync(join(tmpdir(), 'duoshim-expiry-'));
+  const dir = mkdtempSync(join(tmpdir(), 'authelia-push-expiry-'));
   const store = new Store(join(dir, 'store.json'));
   const app = express();
   app.use(express.json());
