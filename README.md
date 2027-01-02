@@ -302,6 +302,18 @@ Notification actions then work even after the worker restarts with no
 portal tab open. Clicking the notification body opens the portal; it does
 not approve or deny the login.
 
+Mobile browsers cache `portal.js` and `sw.js` aggressively, and a stale copy
+breaks enrollment or approve/deny in ways that are hard to recover from. The
+shim therefore serves the portal HTML with `Cache-Control: no-cache` and
+references its assets with a `?v=` token derived from their contents
+(`/portal.js?v=…`), which `portal.js` also passes to
+`navigator.serviceWorker.register`. Any deploy that changes an asset yields a
+new URL, so the browser must refetch it; unchanged assets keep their URL and
+stay cacheable. If your reverse proxy adds its own caching or long
+`Cache-Control` headers for these paths, make sure it honours the shim's
+`no-cache` on the HTML — otherwise the cached page keeps pointing at the
+previous deploy's asset URLs.
+
 If a decision fails, the worker displays an error notification rather than
 silently discarding it. The portal and `/api/*` must be accessible before
 Authelia second-factor authentication completes: exclude this hostname

@@ -1,5 +1,6 @@
 import { Router, type Request, type Response } from 'express';
 import { randomBytes } from 'node:crypto';
+import { assetUrl } from './assets.js';
 import type { Store } from '../duo/store.js';
 import {
   listPendingTransactions,
@@ -32,7 +33,16 @@ export function portalRouter(opts: PortalOptions): Router {
     res.json({ vapidPublicKey: opts.vapidPublicKey });
   });
 
-  router.get('/', (_req: Request, res: Response) => {
+  // The HTML carries the ?v= asset URLs, so it must never be cached: a cached
+  // page would keep pointing at the previous deploy's asset URLs and defeat
+  // the cache busting. The assets themselves are safe to cache because their
+  // URL changes whenever their contents do.
+  const noCache = (_req: Request, res: Response, next: () => void): void => {
+    res.set('Cache-Control', 'no-cache');
+    next();
+  };
+
+  router.get('/', noCache, (_req: Request, res: Response) => {
     res.type('html').send(page('duo-shim', `
       <h1>duo-shim</h1>
       <p>Self-hosted push notifications for Authelia (Duo-compatible API).</p>
@@ -46,7 +56,7 @@ export function portalRouter(opts: PortalOptions): Router {
     `));
   });
 
-  router.get('/enroll', (req: Request, res: Response) => {
+  router.get('/enroll', noCache, (req: Request, res: Response) => {
     const username = String(req.query.username ?? '');
     res.type('html').send(page('Enroll device', enrollForm(username)));
   });
@@ -359,7 +369,7 @@ function page(title: string, body: string): string {
   </style>
 </head>
 <body>${body}
-<script src="/portal.js"></script>
+<script src="${assetUrl('portal.js')}"></script>
 </body>
 </html>`;
 }

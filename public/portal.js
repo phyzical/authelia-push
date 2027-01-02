@@ -13,9 +13,32 @@ function prefillFromQuery() {
   }
 }
 
+// Mobile browsers keep a registered service worker alive for a long time and
+// are slow to pick up a changed sw.js. The portal HTML loads this script with
+// a ?v= token derived from the asset contents, so the token changes whenever
+// sw.js does; passing it here makes each deploy a distinct SW URL, which
+// forces the browser to fetch and activate the new worker.
+//
+// Captured at load time because document.currentScript is only populated
+// during synchronous script evaluation, and registerServiceWorker() also runs
+// later from the enroll button's click handler.
+const ASSET_VERSION = (() => {
+  try {
+    const src = document.currentScript?.src
+      || [...document.getElementsByTagName('script')].find((s) => s.src.includes('portal.js'))?.src;
+    return src ? new URL(src, window.location.origin).searchParams.get('v') : null;
+  } catch (_) {
+    return null;
+  }
+})();
+
+function serviceWorkerUrl() {
+  return ASSET_VERSION ? `/sw.js?v=${ASSET_VERSION}` : '/sw.js';
+}
+
 async function registerServiceWorker() {
   if (!('serviceWorker' in navigator)) throw new Error('This browser does not support service workers / web push.');
-  return navigator.serviceWorker.register('/sw.js', { scope: '/' });
+  return navigator.serviceWorker.register(serviceWorkerUrl(), { scope: '/' });
 }
 
 function urlBase64ToUint8Array(base64String) {

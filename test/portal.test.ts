@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
+import express from 'express';
 
 const source = readFileSync(new URL('../public/portal.js', import.meta.url), 'utf8');
 
@@ -49,7 +50,13 @@ function portalHarness(
   elements.set('devices', devices);
   elements.set('device-status', status);
   runInNewContext(source, {
-    document: { getElementById: element },
+    document: {
+      getElementById: element,
+      // portal.js reads document.currentScript to recover the ?v= cache-busting
+      // token; leave it undefined so the fallback path is exercised.
+      currentScript: undefined,
+      getElementsByTagName: () => [],
+    },
     localStorage: {
       getItem: (key: string) => storage.get(key) ?? null,
       setItem: (key: string, value: string) => storage.set(key, value),
@@ -258,4 +265,98 @@ test('the enroll page does not overwrite a prefilled username', async () => {
   });
   await portal.settled;
   assert.equal(portal.elements.get('username').value, 'already-typed');
+});
+
+// ---- Cache busting -------------------------------------------------------
+//
+// Mobile browsers hold portal.js and sw.js for a long time, so a deploy that
+// changes them must produce new URLs. These tests pin the contract that makes
+// that work: the HTML is never cached, and the asset URLs carry a token that
+// tracks the asset contents.
+
+test('the portal HTML is never cached and references versioned assets', async () => {
+  const { portalRouter } = await import('../src/portal/portal.js');
+  const { ASSET_VERSION } = await import('../src/portal/assets.js');
+  const { Store } = await import('../src/duo/store.js');
+  const { mkdtempSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+
+  const dir = mkdtempSync(join(tmpdir(), 'duoshim-cache-'));
+  const store = new Store(join(dir, 'store.json'));
+  const app = express();
+  app.use(portalRouter({ store, enrollToken: 'tok', vapidPublicKey: 'pub' }));
+  const server = app.listen(0);
+  const port = (server.address() as any).port;
+  try {
+    for (const path of ['/', '/enroll']) {
+      const res = await fetch(`http://127.0.0.1:${port}${path}`);
+      // A cached HTML page would keep pointing at the previous deploy's
+      // asset URLs, defeating the busting entirely.
+      assert.equal(res.headers.get('cache-control'), 'no-cache', `${path} must not be cached`);
+      const html = await res.text();
+      assert.match(html, new RegExp(`/portal\\.js\\?v=${ASSET_VERSION}`), `${path} must reference the versioned script`);
+    }
+  } finally {
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('the asset version tracks the asset contents', async () => {
+  const { readFileSync, writeFileSync } = await import('node:fs');
+  const { execFileSync } = await import('node:child_process');
+
+  // The version is computed at module load, so each read needs a fresh process.
+  const readVersion = () => execFileSync(
+    process.execPath,
+    ['--import', 'tsx', '--input-type=module', '-e',
+      "import { ASSET_VERSION } from './src/portal/assets.js'; console.log(ASSET_VERSION);"],
+    { cwd: new URL('..', import.meta.url).pathname, encoding: 'utf8' },
+  ).trim();
+
+  const portalPath = new URL('../public/portal.js', import.meta.url);
+  const original = readFileSync(portalPath);
+  const before = readVersion();
+  try {
+    writeFileSync(portalPath, original.toString() + '\n// cache-bust probe\n');
+    const after = readVersion();
+    assert.notEqual(after, before, 'changing an asset must change the version token');
+    assert.match(after, /^[A-Za-z0-9_-]+$/, 'the token must be URL-safe');
+  } finally {
+    writeFileSync(portalPath, original);
+  }
+  assert.equal(readVersion(), before, 'restoring the asset must restore the token');
+});
+
+test('the service worker URL carries the cache-busting token', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { runInNewContext } = await import('node:vm');
+  const src = readFileSync(new URL('../public/portal.js', import.meta.url), 'utf8');
+
+  // A registered service worker is refreshed by URL, so a changed sw.js must
+  // produce a new registration URL or mobile browsers keep the old worker.
+  const swUrlFor = (scriptSrc: string | undefined, listFallback: boolean): string => {
+    const ctx: Record<string, unknown> = {
+      document: {
+        currentScript: scriptSrc ? { src: scriptSrc } : undefined,
+        getElementsByTagName: () => (listFallback && !scriptSrc
+          ? [{ src: 'https://push.example.com/portal.js?v=LISTED' }]
+          : []),
+        getElementById: () => null,
+      },
+      window: { location: { origin: 'https://push.example.com' } },
+      URL, URLSearchParams, navigator: {}, console,
+      localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+      fetch: async () => Response.json({}),
+      setInterval: () => 0, clearInterval: () => {},
+    };
+    runInNewContext(src, ctx);
+    return runInNewContext('serviceWorkerUrl()', ctx) as string;
+  };
+
+  assert.equal(swUrlFor('https://push.example.com/portal.js?v=ABC123', false), '/sw.js?v=ABC123');
+  assert.equal(swUrlFor(undefined, true), '/sw.js?v=LISTED');
+  // Without a token the plain URL is used, so enrollment still works.
+  assert.equal(swUrlFor(undefined, false), '/sw.js');
 });
