@@ -150,11 +150,14 @@ export function duoRouter(opts: DuoShimOptions): Router {
     }
     const devices = opts.store.listDevices(username);
     if (devices.length === 0) {
+      // result must be 'enroll' (not 'auth' with an empty device list): Authelia
+      // only forwards enroll_portal_url to the login portal on the 'enroll'
+      // path; on the 'auth' path it drops the URL (HandleNoDevicesAvailable).
       res.json({
         stat: 'OK',
         message: 'No enrolled devices',
         response: {
-          result: 'auth',
+          result: 'enroll',
           status_msg: 'No enrolled devices; enroll one in the duo-shim portal.',
           devices: [],
           enroll_portal_url: `${portalBase(req)}/enroll?username=${encodeURIComponent(username)}`,

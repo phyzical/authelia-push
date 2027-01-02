@@ -184,6 +184,29 @@ test('preauth lists enrolled devices with push capability', async () => {
   }
 });
 
+test('preauth returns enroll result with portal URL when user has no devices', async () => {
+  const { app, dir } = makeApp();
+  const server = app.listen(0);
+  const port = (server.address() as any).port;
+  try {
+    const params = { username: 'nobody' };
+    const res = await fetch(`http://127.0.0.1:${port}/auth/v2/preauth`, {
+      method: 'POST',
+      headers: duoHeaders('POST', '/auth/v2/preauth', params, 'nonce-p2'),
+      body: new URLSearchParams(params).toString(),
+    });
+    const body = await res.json();
+    assert.equal(body.stat, 'OK', JSON.stringify(body));
+    // Authelia only forwards enroll_portal_url on the 'enroll' result path.
+    assert.equal(body.response.result, 'enroll');
+    assert.ok(body.response.enroll_portal_url.includes('/enroll'));
+    assert.ok(body.response.enroll_portal_url.includes('username=nobody'));
+  } finally {
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('JSON approval reaches the portal after the Duo middleware', async () => {
   const { app, store, dir } = makeApp();
   const { record, secret } = store.addDevice('approval-user', 'Phone', 'webpush', {

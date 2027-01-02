@@ -221,8 +221,13 @@ duo_api:
   hostname: authelia-push.local
   integration_key: <DUO_INTEGRATION_KEY>
   secret_key: <DUO_SECRET_KEY>
-  enable_self_enrollment: false
+  enable_self_enrollment: true
 ```
+
+Set `enable_self_enrollment: true` to show a "Register device" link on the
+Authelia login portal when the user has no enrolled devices. The link points
+at the shim's enrollment portal (`/enroll`). With `false`, users without a
+device only see "Contact your administrator to register a device".
 
 `authelia-push.local` must resolve to the shim (e.g. via Docker network,
 `extra_hosts`, or your DNS) and must serve valid TLS for that name.
