@@ -3,35 +3,25 @@
 A self-hosted, Duo-compatible API shim that lets **Authelia** send mobile
 push notifications through your own app instead of Duo's cloud service.
 
-Authelia's only mobile-push second factor is Duo. This project implements the
-subset of the Duo Admin API that Authelia's Duo client uses
-(`/auth/v2/ping`, `/auth/v2/check`, `/auth/v2/preauth`, `/auth/v2/auth`,
-`/auth/v2/log`, `/tokens/v2/mobile_device`) with real Duo request signing
-(HMAC-SHA512), so Authelia talks to your server instead of Duo.
+Authelia's only mobile-push second factor is Duo. This shim implements the
+Duo Admin API endpoints used by Authelia's Duo client, with Duo request
+signing (HMAC-SHA512), so Authelia talks to your server instead of Duo.
 
-Push delivery uses **Web Push (VAPID)**: no app store, no Google services.
-Users enroll a browser device (works on Android Chrome and iOS 16.4+ Safari
-when installed as a PWA) and get an Approve/Deny notification when they try
-to log in.
+Push delivery uses **Web Push (VAPID)**: no app store or Google services.
+Users enroll a browser device (Android Chrome, or iOS 16.4+ Safari installed
+as a PWA) and receive Approve/Deny notifications when they try to log in.
 
 ## Limitations
 
-Read these before you start — the first one can make the whole setup fail.
-
-- **Requires an Authelia `master` build.** The Duo client in an
-  extended/stable Authelia version does not work against a self-hosted shim,
-  so run `master`. See [Authelia configuration](#authelia-configuration).
-- **Push only.** If the user types a passcode instead of tapping the push,
-  the request is rejected (`Passcodes are not supported by this shim`).
-  Authelia is configured for push-only anyway (`PossibleMethods = [Push]`).
-- The JSON-file store is fine for a handful of users; swap in SQLite/Postgres
-  if you scale.
-- Transactions are in-memory; a restart drops pending approvals (users just
-  retry their login).
-- Enrollment codes must be minted with the `ENROLL_TOKEN` — by an operator,
-  a script, or the enroll page's "Generate my own code" form. If you want
-  fully automated enrollment, wire `/api/enroll-code` into your provisioning
-  flow or put the portal behind your IdP.
+- **Requires an Authelia `master` build.** The Duo client in extended/stable
+  Authelia versions does not work against a self-hosted shim.
+- **Push only.** Passcodes are rejected. Authelia should be configured with
+  `PossibleMethods = [Push]`.
+- The JSON-file store suits a handful of users; use SQLite/Postgres at scale.
+- Transactions are in-memory; a restart drops pending approvals.
+- Enrollment codes are minted with `ENROLL_TOKEN` by an operator, a script,
+  or the enroll page. For automated enrollment, wire `/api/enroll-code` into
+  your provisioning flow or put the portal behind your IdP.
 
 ## High-level architecture
 
@@ -58,11 +48,11 @@ flowchart LR
 
 Two traffic paths share one process:
 
-- **Duo API** (`/auth/v2/*`, `/tokens/v2/*`) — called only by Authelia over
-  the internal network. Guarded by HMAC request signing and optionally
+- **Duo API** (`/auth/v2/*`, `/tokens/v2/*`) — called by Authelia over the
+  internal network. Guarded by HMAC signing and optionally
   `DUO_API_TRUSTED_PROXIES`.
-- **Portal** (`/enroll`, `/api/*`) — reachable by users (e.g.
-  `push.example.com`). Guarded by enrollment codes and per-device secrets.
+- **Portal** (`/enroll`, `/api/*`) — reachable by users. Guarded by
+  enrollment codes and per-device secrets.
 
 ## Enrollment flow (once per device)
 
@@ -110,28 +100,24 @@ sequenceDiagram
 
 ## Security properties
 
-- **Duo API auth**: every Duo endpoint (except ping) requires a valid
+- **Duo API auth**: every Duo endpoint except ping requires a valid
   HMAC-SHA512 signature and a timestamp within a 5-minute window. Authelia's
   Duo Basic signature has no nonce, so a captured signed request can be
   replayed within that window; use TLS and restrict network access. The
   legacy nonce-based format additionally rejects reused nonces.
-- **Per-device secrets**: each enrolled device gets its own random secret at
+- **Per-device secrets**: each enrolled device gets a random secret at
   enrollment (shown once, stored only as a SHA-256 hash). Approve/deny requires
   the target device's secret, and a device may only decide transactions pushed
   to *it*. Device listing and revocation require an enrolled device's secret.
-  An enrolled device may
-  list and revoke other devices belonging to the same username, but cannot
-  manage another user's devices. A leaked secret can approve logins sent to
-  that device and revoke that user's devices; revoke the compromised device
-  from another enrolled device.
-- **Enrollment codes**: enrollment requires a code. An operator (or a script,
-  or the enroll page's token form) mints a short-lived, single-use,
-  username-bound code via `POST /api/enroll-code` with the shared
-  `ENROLL_TOKEN`; the user redeems that code at `/enroll`. Codes expire after
-  10 minutes, can only be used once, and are bound to the username they were
-  issued for — a leaked or guessed code cannot be used to enroll a device for
-  a different account. The `/enroll` page itself is reachable by anyone who
-  can reach the portal; the code (or the token) is what gates enrollment.
+  An enrolled device may list and revoke other devices belonging to the same
+  username, but cannot manage another user's devices. A leaked secret can
+  approve logins sent to that device and revoke that user's devices; revoke
+  the compromised device from another enrolled device.
+- **Enrollment codes**: enrollment requires a short-lived, single-use,
+  username-bound code minted with the shared `ENROLL_TOKEN`. Codes expire
+  after 10 minutes and cannot be used to enroll a device for a different
+  account. The `/enroll` page is reachable by anyone who can reach the portal;
+  the code (or the token) is what gates enrollment.
 - **2-minute window**: decisions must arrive within the transaction window.
 - **TLS required in production**: Authelia's Duo client refuses plain HTTP in
   non-dev builds. Terminate TLS at your reverse proxy (or set `TLS_CERT` /
@@ -150,12 +136,8 @@ sequenceDiagram
   signed requests arriving from an untrusted address.
 - The shared `ENROLL_TOKEN` is only used to mint enrollment codes, and
   `POST /api/enroll-code` is reachable by anyone who can reach the portal —
-  the token is the only thing guarding it. The enroll page's "Generate my own
-  code" field does not widen that: it calls the same endpoint, and the token
-  is never stored in the browser. Anyone who already holds the token could
-  mint codes for any username with `curl` regardless, so treat it as an admin
-  credential and, if you need stronger isolation, put the portal behind your
-  own IdP or a VPN.
+  the token is the only thing guarding it. Treat it as an admin credential;
+  if you need stronger isolation, put the portal behind your own IdP or a VPN.
 
 ## Setup
 
@@ -270,27 +252,20 @@ certificate Authelia trusts:
    # -> {"code":"AbC123..."}   (valid 10 minutes, single use)
    ```
 
-   The `make`/npm script prints the ready-to-open enroll URL.
-
-   The enroll page also has a **"Generate my own code"** form, which is just
-   a convenience wrapper around the same `curl` call: someone who already
-   holds `ENROLL_TOKEN` can paste it there and the page mints a code for the
-   username in the form above and fills the code field automatically. The
-   token is sent to the server only and is never stored in the browser.
+   The `make`/npm script prints the ready-to-open enroll URL. The enroll page
+   also has a **"Generate my own code"** form for someone who already holds
+   `ENROLL_TOKEN`; the token is sent to the server only and is never stored
+   in the browser.
 
 2. The user opens `https://<shim-host>/enroll`, enters their Authelia
    username, a device name, and the code, and grants notification permission.
 3. The browser subscribes to the push service; the device appears in the
    Authelia 2FA device picker on next login.
 
-Devices can be renamed later from the enroll page ("My devices"): edit the
-name and press Rename. The new name shows in Authelia's device picker on the
-next login.
-
-All of a username's devices can be managed from any browser: enter the
-username and any enrolled device's secret (the one shown once at that
-device's enrollment) in the "Device secret" field and press Load. On the
-device you enrolled with, this happens automatically.
+Devices can be renamed later from the enroll page ("My devices"). All of a
+username's devices can be managed from any browser: enter the username and
+any enrolled device's secret in the "Device secret" field and press Load. On
+the device you enrolled with, this happens automatically.
 
 On Android the notification arrives as a system notification with
 Approve/Deny actions. On iOS the site must be added to the Home Screen
@@ -315,16 +290,15 @@ stay cacheable. If your reverse proxy adds its own caching or long
 previous deploy's asset URLs.
 
 If a decision fails, the worker displays an error notification rather than
-silently discarding it. The portal and `/api/*` must be accessible before
-Authelia second-factor authentication completes: exclude this hostname
-from an Authelia forward-auth requirement at your reverse proxy to avoid
-a circular login dependency. The approval endpoint still requires the
-target device's secret.
+silently discarding it. Notification actions must be able to reach
+`POST /api/decide` before Authelia second-factor authentication completes:
+bypass Authelia forward-auth for this exact path to avoid a circular login
+dependency. The approval endpoint still requires the target device's secret.
 
 ### Reverse proxy: bypassing forward-auth for Duo API endpoints
 
-The shim serves the portal and the Duo API on the same hostname, and the
-Duo API calls use these exact paths:
+The shim serves the portal and the Duo API on the same hostname. These exact
+paths bypass forward-auth:
 
 - `GET /auth/v2/ping` — connectivity check; allowing only this may let
   Authelia's startup check pass, but **push logins will not work**.
@@ -332,22 +306,24 @@ Duo API calls use these exact paths:
   required for the Duo authentication flow.
 - `POST /auth/v2/log` — Duo API logging endpoint.
 - `POST /tokens/v2/mobile_device` — only needed for Authelia self-enrollment.
+- `POST /api/decide` — browser notification approvals; authenticated with the
+  target device's secret so approval works before second-factor login completes.
 
 If your reverse proxy applies an Authelia forward-auth rule to the whole
 hostname, those API calls would be redirected to the login page and every
 push would fail. Bypass forward-auth for the exact paths you use, and let the
-shim's own HMAC signing (plus `DUO_API_TRUSTED_PROXIES`, if set) guard them.
-All endpoints except ping require a valid HMAC signature. Restrict their
-network access to Authelia where possible; bypassing forward-auth does not
-make them private.
+shim authenticate them. Duo endpoints except ping require a valid HMAC
+signature and can also be guarded by `DUO_API_TRUSTED_PROXIES`. Restrict the Duo
+endpoints' network access to Authelia where possible, but keep `/api/decide`
+reachable by users' browsers. Bypassing forward-auth does not make them private.
 
 - Traefik (label on the router):
 
   ```yaml
   labels:
     - traefik.http.middlewares.authelia.basicauth(...)  # your forward-auth middleware
-    # exclude the exact Duo API endpoints from forward-auth:
-    - traefik.http.routers.authelia-push.rule=Host(`push.example.com`) && !Path(`/auth/v2/ping`) && !Path(`/auth/v2/check`) && !Path(`/auth/v2/preauth`) && !Path(`/auth/v2/auth`) && !Path(`/auth/v2/log`) && !Path(`/tokens/v2/mobile_device`)
+    # exclude the exact Duo API endpoints and notification decisions:
+    - traefik.http.routers.authelia-push.rule=Host(`push.example.com`) && !Path(`/auth/v2/ping`) && !Path(`/auth/v2/check`) && !Path(`/auth/v2/preauth`) && !Path(`/auth/v2/auth`) && !Path(`/auth/v2/log`) && !Path(`/tokens/v2/mobile_device`) && !Path(`/api/decide`)
   ```
 
   (or attach a second, unauthenticated router/service for those paths)
@@ -355,7 +331,7 @@ make them private.
 - Caddy:
 
   ```caddyfile
-  @duoapi path /auth/v2/ping /auth/v2/check /auth/v2/preauth /auth/v2/auth /auth/v2/log /tokens/v2/mobile_device
+  @duoapi path /auth/v2/ping /auth/v2/check /auth/v2/preauth /auth/v2/auth /auth/v2/log /tokens/v2/mobile_device /api/decide
   handle @duoapi {
       reverse_proxy authelia-push:8200
   }
@@ -375,10 +351,10 @@ make them private.
       ssl_certificate     /etc/nginx/certs/push.example.com.crt;
       ssl_certificate_key /etc/nginx/certs/push.example.com.key;
 
-      # Duo API: Authelia calls these directly with an HMAC-signed request.
+      # Duo API uses HMAC-signed requests; decisions use a device secret.
       # No forward-auth here — it would redirect the API calls to the login
       # page and every push would fail.
-      location ~ ^/(auth/v2/(ping|check|preauth|auth|log)|tokens/v2/mobile_device)$ {
+      location ~ ^/(auth/v2/(ping|check|preauth|auth|log)|tokens/v2/mobile_device|api/decide)$ {
           proxy_pass http://127.0.0.1:8200;
           proxy_set_header Host              $host;
           proxy_set_header X-Real-IP         $remote_addr;
@@ -386,7 +362,7 @@ make them private.
           proxy_set_header X-Forwarded-Proto $scheme;
       }
 
-      # Portal, service worker, and /api/*: require an authenticated session.
+      # Remaining portal paths: require an authenticated session.
       location / {
           auth_request /_authelia;
           error_page 401 =302 https://auth.example.com/?rd=$scheme://$host$request_uri;
@@ -429,7 +405,7 @@ make them private.
 
       # These exact API paths bypass browser forward-auth.
       # Keep /tokens/v2/mobile_device only if self-enrollment is enabled.
-      location ~ ^/(auth/v2/(ping|check|preauth|auth|log)|tokens/v2/mobile_device)$ {
+      location ~ ^/(auth/v2/(ping|check|preauth|auth|log)|tokens/v2/mobile_device|api/decide)$ {
           include /config/nginx/proxy.conf;
           resolver 127.0.0.11 valid=30s;
           set $upstream_app authelia-push;
@@ -438,7 +414,7 @@ make them private.
           proxy_pass $upstream_proto://$upstream_app:$upstream_port;
       }
 
-      # Protect the portal and other non-Duo paths with Authelia.
+      # Protect the remaining portal paths with Authelia.
       location / {
           include /config/nginx/authelia-location.conf;
           include /config/nginx/proxy.conf;
@@ -515,9 +491,9 @@ own build) as described in [Authelia configuration](#authelia-configuration).
 npm test
 ```
 
-Covers Duo request signing, header parsing (including commas in dates),
-replay/nonce rejection, preauth device listing, the blocking auth flow with
-approve/deny, per-device secret enforcement, the enrollment-code flow, device
-naming and cross-device management in the portal, and the service worker's
-approve/deny handling after a worker restart.
+Covers Duo request signing, header parsing, replay/nonce rejection, preauth
+device listing, the blocking auth flow with approve/deny, per-device secret
+enforcement, the enrollment-code flow, device naming and cross-device
+management in the portal, and the service worker's approve/deny handling
+after a worker restart.
 
