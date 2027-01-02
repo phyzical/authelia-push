@@ -201,6 +201,25 @@ export function portalRouter(opts: PortalOptions): Router {
     res.json({ deleted: ok });
   });
 
+  // Pending approvals, for the portal's "Pending approvals" card. Unauthenticated
+  // and read-only: it exposes only who is signing in, from where, and to which
+  // device — never a secret, and a decision still requires the target device's
+  // secret. The portal is reachable by anyone who can reach it (see the
+  // security model note above), so keep it on a private hostname or behind
+  // your own IdP/VPN if that is too much exposure.
+  router.get('/api/pending', (_req: Request, res: Response) => {
+    res.json({
+      pending: listPendingTransactions().map((t) => ({
+        txid: t.txid,
+        username: t.username,
+        ipaddr: t.ipaddr,
+        device: t.device,
+        deviceName: t.deviceName,
+        expiresAt: t.expiresAt,
+      })),
+    });
+  });
+
   // ---- Approval API used by the service worker / open portal tab ----------
   //
   // Decisions are authenticated with the *target device's own secret* (the

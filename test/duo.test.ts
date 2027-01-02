@@ -207,6 +207,52 @@ test('preauth returns enroll result with portal URL when user has no devices', a
   }
 });
 
+test('the portal lists pending approvals so an open tab can decide them', async (t) => {
+  t.mock.method(console, 'info', () => {});
+  const { app, store, dir } = makeApp();
+  const { record: dev } = store.addDevice('alice', 'Phone', 'webpush', {
+    endpoint: 'https://push.example/x',
+    keys: { p256dh: 'a', auth: 'b' },
+  });
+  setSender(async () => true);
+  const server = app.listen(0);
+  const port = (server.address() as any).port;
+  try {
+    const params = { username: 'alice', device: dev.device, ipaddr: '9.9.9.9', factor: 'push' };
+    const authPromise = fetch(`http://127.0.0.1:${port}/auth/v2/auth`, {
+      method: 'POST',
+      headers: duoHeaders('POST', '/auth/v2/auth', params, 'nonce-pending1'),
+      body: new URLSearchParams(params).toString(),
+    });
+
+    let pending: { pending: { txid: string; username: string; ipaddr: string; deviceName: string }[] } = { pending: [] };
+    for (let i = 0; i < 40 && pending.pending.length === 0; i++) {
+      await new Promise((r) => setTimeout(r, 50));
+      const res = await fetch(`http://127.0.0.1:${port}/api/pending`);
+      assert.equal(res.status, 200);
+      pending = await res.json();
+    }
+    assert.equal(pending.pending.length, 1);
+    assert.equal(pending.pending[0].username, 'alice');
+    assert.equal(pending.pending[0].ipaddr, '9.9.9.9');
+    assert.equal(pending.pending[0].deviceName, 'Phone');
+
+    // The listing is read-only: deciding still requires the device secret.
+    const res = await fetch(`http://127.0.0.1:${port}/api/decide`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ txid: pending.pending[0].txid, approve: true, device: dev.device, secret: 'wrong' }),
+    });
+    assert.equal(res.status, 403, 'listing pending approvals must not allow deciding without the secret');
+
+    await authPromise;
+  } finally {
+    setSender(null);
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('JSON approval reaches the portal after the Duo middleware', async () => {
   const { app, store, dir } = makeApp();
   const { record, secret } = store.addDevice('approval-user', 'Phone', 'webpush', {

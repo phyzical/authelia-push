@@ -1,6 +1,18 @@
 // Enrollment + approval logic for the duo-shim portal.
 const $ = (id) => document.getElementById(id);
 
+// The enroll URL may carry ?username= and ?code= (Authelia's enroll link and
+// `make enroll-code` both build one). Prefill the form so the user only has
+// to grant notification permission.
+function prefillFromQuery() {
+  const query = new URLSearchParams(window.location.search);
+  for (const [param, id] of [['username', 'username'], ['code', 'code']]) {
+    const value = query.get(param);
+    const field = $(id);
+    if (value && field && !field.value) field.value = value;
+  }
+}
+
 async function registerServiceWorker() {
   if (!('serviceWorker' in navigator)) throw new Error('This browser does not support service workers / web push.');
   return navigator.serviceWorker.register('/sw.js', { scope: '/' });
@@ -275,6 +287,8 @@ if ('serviceWorker' in navigator) {
       if (status) status.textContent = String(err.message || err);
     });
 }
+
+if ($('username') || $('code')) prefillFromQuery();
 
 const enrollBtn = $('enroll');
 if (enrollBtn) enrollBtn.addEventListener('click', enroll);

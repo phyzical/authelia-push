@@ -10,6 +10,7 @@ function portalHarness(
   opts?: {
     storage?: [string, string][];
     extraElements?: Record<string, { textContent: string; innerHTML: string; value?: string }>;
+    search?: string;
   },
 ) {
   const storage = new Map(opts?.storage ?? [
@@ -20,7 +21,10 @@ function portalHarness(
   const elements = new Map<string, { textContent: string; innerHTML: string; value?: string }>(
     Object.entries(opts?.extraElements ?? {}),
   );
-  const window = { deleteDevice: async (_device: string) => {} };
+  const window = {
+    deleteDevice: async (_device: string) => {},
+    location: { search: opts?.search ?? '' },
+  };
   // Elements that register click handlers (e.g. the Load button).
   const clickHandlers = new Map<string, () => void>();
   const element = (id: string) => {
@@ -228,4 +232,30 @@ test('a rejected enrollment token is reported without filling the code', async (
   await new Promise((r) => setTimeout(r, 50));
   assert.equal(portal.elements.get('code').value, 'existing-code');
   assert.match(portal.elements.get('code-status').textContent, /invalid enrollment token/);
+});
+
+test('the enroll page prefills the username and code from the enroll URL', async () => {
+  const portal = portalHarness(async () => Response.json({ devices: [] }), {
+    storage: [],
+    search: '?username=liz&code=CODE%20FROM%20AUTHHELIA',
+    extraElements: {
+      username: { textContent: '', innerHTML: '', value: '' },
+      code: { textContent: '', innerHTML: '', value: '' },
+    },
+  });
+  await portal.settled;
+  assert.equal(portal.elements.get('username').value, 'liz');
+  assert.equal(portal.elements.get('code').value, 'CODE FROM AUTHHELIA');
+});
+
+test('the enroll page does not overwrite a prefilled username', async () => {
+  const portal = portalHarness(async () => Response.json({ devices: [] }), {
+    storage: [],
+    search: '?username=liz',
+    extraElements: {
+      username: { textContent: '', innerHTML: '', value: 'already-typed' },
+    },
+  });
+  await portal.settled;
+  assert.equal(portal.elements.get('username').value, 'already-typed');
 });
